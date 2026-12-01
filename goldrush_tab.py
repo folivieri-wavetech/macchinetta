@@ -371,12 +371,66 @@ def renderizza_tab_goldrush(conto):
                     st.rerun()
 
     with col_ladder:
-        if is_attivo:
-            c_title, c_stop = st.columns([3, 1], vertical_alignment="center")
+        st.markdown("""
+            <style>
+            div[class*="st-key-gr_header_row"] div[data-testid="stHorizontalBlock"] {
+                align-items: center !important;
+                gap: 12px !important;
+                justify-content: flex-start !important;
+                flex-wrap: nowrap !important;
+            }
+            div[class*="st-key-gr_header_row"] div[data-testid="stColumn"]:first-child {
+                flex: 0 0 auto !important;
+                width: auto !important;
+                min-width: auto !important;
+            }
+            div[class*="st-key-gr_header_row"] div[data-testid="stColumn"]:last-child {
+                flex: 0 0 auto !important;
+                width: auto !important;
+                min-width: auto !important;
+            }
+            div[class*="st-key-btn_stop_gr_"] {
+                display: inline-flex !important;
+                width: auto !important;
+                margin: 0 !important;
+            }
+            div[class*="st-key-btn_stop_gr_"] button {
+                height: 24px !important;
+                min-height: 24px !important;
+                max-height: 24px !important;
+                padding: 0px 8px !important;
+                border: 1px solid #ef4444 !important;
+                background: rgba(239, 68, 68, 0.12) !important;
+                border-radius: 4px !important;
+                width: auto !important;
+                display: inline-flex !important;
+                align-items: center !important;
+                justify-content: center !important;
+            }
+            div[class*="st-key-btn_stop_gr_"] button:hover:not(:disabled) {
+                background: rgba(239, 68, 68, 0.28) !important;
+                border-color: #f87171 !important;
+            }
+            div[class*="st-key-btn_stop_gr_"] button p {
+                font-size: 0.65rem !important;
+                font-weight: 700 !important;
+                color: #f87171 !important;
+                margin: 0 !important;
+                padding: 0 !important;
+                line-height: 1 !important;
+                white-space: nowrap !important;
+            }
+            div[class*="st-key-btn_stop_gr_"] button:hover:not(:disabled) p {
+                color: #ffffff !important;
+            }
+            </style>
+        """, unsafe_allow_html=True)
+        with st.container(key="gr_header_row"):
+            c_title, c_stop = st.columns([1, 1], vertical_alignment="center")
             with c_title:
-                st.markdown("<h4 style='color: #38bdf8; margin: 0;'>📋 Scaletta & Stato Goldrush</h4>", unsafe_allow_html=True)
+                st.markdown("<h4 style='color: #38bdf8; margin: 0; white-space: nowrap;'>📋 Scaletta & Stato Goldrush</h4>", unsafe_allow_html=True)
             with c_stop:
-                if st.button("🛑 STOP GOLDRUSH", key=f"btn_stop_gr_{conto}", type="secondary", use_container_width=True, disabled=(not is_operativo)):
+                if st.button("🛑 STOP GOLDRUSH", key=f"btn_stop_gr_{conto}", type="secondary", use_container_width=False, disabled=(not is_attivo or not is_operativo), help=help_gr_viewer or ("Goldrush non attivo" if not is_attivo else "Arresta Goldrush")):
                     new_cfg = cfg.copy()
                     new_cfg["attivo"] = False
                     new_cfg["ts_manuale"] = None
@@ -386,8 +440,7 @@ def renderizza_tab_goldrush(conto):
                     st.info("🛑 GOLDRUSH ARRESTATO.")
                     time.sleep(0.4)
                     st.rerun()
-        else:
-            st.markdown("<h4 style='color: #38bdf8; margin-bottom: 8px;'>📋 Scaletta & Stato Goldrush</h4>", unsafe_allow_html=True)
+        st.markdown("<div style='margin-bottom: 8px;'></div>", unsafe_allow_html=True)
 
         # Card dedicata se siamo in FASE LONG attiva
         if long_attivo:
