@@ -265,6 +265,8 @@ def renderizza_tab_goldfinger(conto):
     # Stato del modulo
     is_attivo = cfg.get("attivo", False)
     stato_operativo = stato.get("stato_operativo", "IDLE")
+    cfg_gr = leggi_json_sicuro(os.path.join(os.path.dirname(paths["config"]), "config_goldrush.json"))
+    is_goldrush_attivo = bool(cfg_gr.get("attivo", False))
 
     ruolo = st.session_state.get("ruolo", "VIEWER")
     is_operativo = (ruolo in ["MANAGER", "REGISTA", "OWNER", "GUEST"])
@@ -619,6 +621,8 @@ def renderizza_tab_goldfinger(conto):
                     new_tp_val = round(float(tp_manuale_inp), 2)
                     if bid_live and new_tp_val >= float(bid_live):
                         st.error(f"🛑 ERRORE: Il TP ({new_tp_val:.2f}) deve essere INFERIORE al prezzo live ({float(bid_live):.2f})!")
+                    elif not is_attivo and is_goldrush_attivo:
+                        st.error("🛑 Mutua esclusione: Goldrush è attualmente ATTIVO. Ferma Goldrush prima di attivare Goldfinger!")
                     else:
                         new_cfg = cfg.copy()
                         new_cfg["tp_manuale"] = new_tp_val
@@ -765,9 +769,14 @@ def renderizza_tab_goldfinger(conto):
         st.markdown("<div style='margin-top: 15px;'></div>", unsafe_allow_html=True)
 
         if not is_attivo:
-            if st.button("🚀 AVVIA GOLDFINGER", type="primary", use_container_width=True, disabled=(not is_operativo), help=help_gf_viewer):
+            if is_goldrush_attivo:
+                st.warning("⚠️ **Goldrush è attualmente ATTIVO**: fermare Goldrush prima di poter avviare Goldfinger.")
+            if st.button("🚀 AVVIA GOLDFINGER", type="primary", use_container_width=True, disabled=(not is_operativo or is_goldrush_attivo), help="Disabilitato: Goldrush è attualmente attivo" if is_goldrush_attivo else help_gf_viewer):
                 if not is_operativo:
                     st.error("🛑 Profilo VIEWER: operatività disabilitata.")
+                    st.rerun()
+                if is_goldrush_attivo:
+                    st.error("🛑 Impossibile avviare Goldfinger mentre Goldrush è attivo!")
                     st.rerun()
                 # Blocco anti-errore
                 if pz_l1 <= 0:

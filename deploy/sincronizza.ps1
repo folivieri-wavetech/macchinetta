@@ -5,7 +5,7 @@ param (
 Write-Host "==========================================" -ForegroundColor Cyan
 Write-Host "1. VERIFICA SINTASSI PYTHON" -ForegroundColor Cyan
 Write-Host "==========================================" -ForegroundColor Cyan
-python -m py_compile Dashboard.py Motore.py Motore_Trend.py trend_trades_manager.py trend_deals_manager.py goldfinger_tab.py goldfinger_engine.py xtrader.py
+python -m py_compile Dashboard.py Motore.py Motore_Trend.py trend_trades_manager.py trend_deals_manager.py goldfinger_tab.py goldfinger_engine.py goldrush_tab.py goldrush_engine.py modulo_chirurgico_dany_reale.py xtrader.py
 if ($LASTEXITCODE -ne 0) {
     Write-Host "Errore di sintassi Python. Sincronizzazione interrotta." -ForegroundColor Red
     exit 1
@@ -90,6 +90,12 @@ try {
     }
     if (Test-Path "goldfinger_tab.py") {
         & $KUBECTL --kubeconfig=$KUBECONFIG cp goldfinger_tab.py "macchinetta/${POD_DASH}:/data/goldfinger_tab.py"
+    }
+    if (Test-Path "goldrush_engine.py") {
+        & $KUBECTL --kubeconfig=$KUBECONFIG cp goldrush_engine.py "macchinetta/${POD_DASH}:/data/goldrush_engine.py"
+    }
+    if (Test-Path "goldrush_tab.py") {
+        & $KUBECTL --kubeconfig=$KUBECONFIG cp goldrush_tab.py "macchinetta/${POD_DASH}:/data/goldrush_tab.py"
     }
     & $KUBECTL --kubeconfig=$KUBECONFIG exec -n macchinetta $POD_DASH -- sh -c "mkdir -p /data/Archivio_Hyper && mv /data/hyper_*.py /data/Archivio_Hyper/ 2>/dev/null || true"
     if (Test-Path "xtrader.py") {

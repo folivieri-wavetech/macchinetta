@@ -2963,7 +2963,7 @@ else:
 
     if is_regista:
         if mostra_goldfinger:
-            tabs = st.tabs(["💼 Pfoglio", "📡 Radar", "🏆 Goldfinger", "📈 Trend", "🛡️ Range", "📋 Pos. Week", "🛑 Recovery", "📊 Stat", "📄 Report", "💻 Log", "🔐 Regia"])
+            tabs = st.tabs(["💼 Pfoglio", "📡 Radar", "🏆 GoldTrading", "📈 Trend", "🛡️ Range", "📋 Pos. Week", "🛑 Recovery", "📊 Stat", "📄 Report", "💻 Log", "🔐 Regia"])
             tab_portafoglio, tab_radar, tab_goldfinger, tab_trend, tab_operativa, tab_posizioni, tab_restore, tab_statistiche, tab_report, tab_console, tab_autorizzazioni = tabs
         elif mostra_ombra:
             tabs = st.tabs(["💼 Pfoglio", "📡 Radar", "📈 Trend", "🛡️ Range", "👤 Ombra", "📋 Pos. Week", "🛑 Recovery", "📊 Stat", "📄 Report", "💻 Log", "🔐 Regia"])
@@ -2973,7 +2973,7 @@ else:
             tab_portafoglio, tab_radar, tab_trend, tab_operativa, tab_posizioni, tab_restore, tab_statistiche, tab_report, tab_console, tab_autorizzazioni = tabs
     else:
         if mostra_goldfinger:
-            tabs = st.tabs(["💼 Pfoglio", "📡 Radar", "🏆 Goldfinger", "📈 Trend", "🛡️ Range", "📄 Report"])
+            tabs = st.tabs(["💼 Pfoglio", "📡 Radar", "🏆 GoldTrading", "📈 Trend", "🛡️ Range", "📄 Report"])
             tab_portafoglio, tab_radar, tab_goldfinger, tab_trend, tab_operativa, tab_report = tabs
         elif mostra_ombra:
             tabs = st.tabs(["💼 Pfoglio", "📡 Radar", "📈 Trend", "🛡️ Range", "👤 Ombra", "📄 Report"])
@@ -5170,11 +5170,19 @@ else:
 
     if tab_goldfinger is not None:
         with tab_goldfinger:
-            try:
-                import goldfinger_tab
-                goldfinger_tab.renderizza_tab_goldfinger(conto=conto_selezionato)
-            except Exception as e_gf:
-                st.error(f"Errore caricamento Goldfinger: {e_gf}")
+            sub_gf, sub_gr = st.tabs(["🏆 Goldfinger", "⚡ Goldrush"])
+            with sub_gf:
+                try:
+                    import goldfinger_tab
+                    goldfinger_tab.renderizza_tab_goldfinger(conto=conto_selezionato)
+                except Exception as e_gf:
+                    st.error(f"Errore caricamento Goldfinger: {e_gf}")
+            with sub_gr:
+                try:
+                    import goldrush_tab
+                    goldrush_tab.renderizza_tab_goldrush(conto=conto_selezionato)
+                except Exception as e_gr:
+                    st.error(f"Errore caricamento Goldrush: {e_gr}")
 
     if tab_ombra is not None:
         with tab_ombra:

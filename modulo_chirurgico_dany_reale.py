@@ -80,6 +80,8 @@ class ModuloChirurgicoDanyReale:
         self.ultimo_gold_bid_ask = None
         self.gf_engine = None
         self.th_gf = None
+        self.gr_engine = None
+        self.th_gr = None
         
     def calcola_durata_sessione(self):
         if not os.path.exists(TOKEN_FILE):
@@ -291,6 +293,19 @@ class ModuloChirurgicoDanyReale:
             print_log(f"⚠️ Impossibile avviare thread Goldfinger: {e_th}")
             return False
 
+    def avvia_gr_thread(self):
+        try:
+            import threading
+            from goldrush_engine import GoldrushEngine
+            self.gr_engine = GoldrushEngine()
+            self.th_gr = threading.Thread(target=self.gr_engine.avvia_loop, daemon=True, name="GoldrushThread")
+            self.th_gr.start()
+            print_log("🧵 Thread Goldrush Engine avviato con successo in background.")
+            return True
+        except Exception as e_th:
+            print_log(f"⚠️ Impossibile avviare thread Goldrush: {e_th}")
+            return False
+
     def avvia_loop(self):
         print_log(f"🚀 Modulo Chirurgico DANY_REALE avviato per conto {self.target_account_id}")
         
@@ -302,12 +317,13 @@ class ModuloChirurgicoDanyReale:
                     time.sleep(3600)
                 
         ultimo_log_hb = 0
-        # Avvio iniziale thread dedicato per il motore Goldfinger
+        # Avvio iniziale thread dedicati per Goldfinger e Goldrush
         self.avvia_gf_thread()
+        self.avvia_gr_thread()
         
         while True:
             try:
-                # 1. Watchdog: verifica che il thread Goldfinger sia costantemente attivo
+                # 1. Watchdog: verifica che i thread Goldfinger e Goldrush siano costantemente attivi
                 if self.th_gf is None or not self.th_gf.is_alive():
                     cfg_path = os.path.join(CONTO_DIR, "config_goldfinger.json")
                     cfg_gf = {}
@@ -321,6 +337,20 @@ class ModuloChirurgicoDanyReale:
                         print_log("🛡️ Watchdog: Rilevato thread Goldfinger terminato inaspettatamente (errore di rete o IG). Riavvio automatico prudente tra 5 secondi...")
                         time.sleep(5)
                         self.avvia_gf_thread()
+
+                if self.th_gr is None or not self.th_gr.is_alive():
+                    cfg_gr_path = os.path.join(CONTO_DIR, "config_goldrush.json")
+                    cfg_gr = {}
+                    if os.path.exists(cfg_gr_path):
+                        try:
+                            with open(cfg_gr_path, "r", encoding="utf-8") as f_cfg:
+                                cfg_gr = json.load(f_cfg)
+                        except Exception:
+                            pass
+                    if cfg_gr.get("attivo", False):
+                        print_log("🛡️ Watchdog: Rilevato thread Goldrush terminato inaspettatamente. Riavvio automatico tra 5 secondi...")
+                        time.sleep(5)
+                        self.avvia_gr_thread()
 
                 # 2. Rinnovo preventivo automatico a 70 ore (standard granitico identico a Motore.py per tutti i conti)
                 richiede_rinnovo = False

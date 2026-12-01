@@ -2,9 +2,23 @@
   "circuit_open_until": 0,
   "circuit_reason": "",
   "cronologia_ts": [
-    1791464311.44775
+    1796124353.5822945,
+    1796124354.1520562,
+    1796124354.5432732,
+    1796124354.931589,
+    1796124355.3231626,
+    1796124355.70889,
+    1796124356.0599735,
+    1796124356.4564788
   ],
   "chiavi_dedup": {
-    "COMUNICAZIONE UFFICIALE|Vicedirettore, Hyper 5M definitivamente eliminato per decisione suprema del Diretur, sig. Fiordok": 1791464311.44775
+    "AVVIO GOLDRUSH|Guardia avviata: L1 @ 3600.00, Delta 5, Inv -20.0p / TP Long +15.0p.": 1796124353.5822945,
+    "GOLDRUSH SHORT ESEGUITO|Difesa 1 (-5 mini) @ 3600.00 [TS: 3608.00]": 1796124354.1520562,
+    "INVERSIONE H1 -> LONG|Monetizzati 5 SHORT (+125.00 \u20ac). Aperti +5 LONG @ 3575.50 [SL tick: 3570.50 | TP H1: 3590.50].": 1796124354.5432732,
+    "TP LONG H1 INCASSATO|Chiusi 5 LONG @ 3591.00 (PnL: +75.00 \u20ac). Goldrush armato @ 3570.50.": 1796124354.931589,
+    "GOLDRUSH SHORT ESEGUITO|Difesa 1 (-5 mini) @ 3570.00 [TS: 3590.00]": 1796124355.3231626,
+    "INVERSIONE H1 -> LONG|Monetizzati 5 SHORT (+125.00 \u20ac). Aperti +5 LONG @ 3545.50 [SL tick: 3540.50 | TP H1: 3560.50].": 1796124355.70889,
+    "SL LONG -> SHORT ATTIVATO|Chiusi 5 LONG @ 3540.50 (+75.00 \u20ac). Attivazione SHORT Goldrush @ 3540.50!": 1796124356.0599735,
+    "GOLDRUSH SHORT ESEGUITO|Difesa 1 (-5 mini) @ 3540.50 [TS: 3560.50]": 1796124356.4564788
   }
 }

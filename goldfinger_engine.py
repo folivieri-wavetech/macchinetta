@@ -398,6 +398,19 @@ class GoldfingerEngine:
 
         # 2. GESTIONE AVVIO
         if not self.stato.get("attivo") and is_attivo_ui:
+            # Mutua esclusione con Goldrush
+            cfg_gr_path = os.path.join(CONTO_DIR, "config_goldrush.json")
+            if os.path.exists(cfg_gr_path):
+                try:
+                    with open(cfg_gr_path, "r", encoding="utf-8") as f_gr:
+                        if json.load(f_gr).get("attivo", False):
+                            print_log("🛑 Blocco mutua esclusione: Goldrush è già attivo! Avvio Goldfinger annullato.")
+                            config_ui["attivo"] = False
+                            self.salva_config(config_ui)
+                            return
+                except Exception:
+                    pass
+
             pz_start = config_ui.get("livello_1_prezzo")
             passo = float(config_ui.get("passo_pip", 6.0))
             sz = int(config_ui.get("size_scaglione", 3))
