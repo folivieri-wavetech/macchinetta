@@ -207,46 +207,73 @@ def renderizza_tab_goldrush_fx(
         usa_sig_kj = st.checkbox("Attiva anche Candela Segnale KJ55 (Min/Max +/- 5p a fine candela)", value=True, key=f"grfx_sigkj_{conto}")
 
         gia_attiva = strum_sel in attive
+        strum_clean = strum_sel.replace("/", "").upper()
         if gia_attiva:
-            st.warning(f"⚠️ Esiste già una campagna Goldrush attiva su **{strum_sel}**. Fermala a destra prima di riavviarla.")
-
-        if st.button(
-            f"⚡ AVVIA GOLDRUSH {strum_sel} ({dir_sel} {tf_lbl_sel})",
-            key=f"btn_start_grfx_{conto}",
-            type="primary",
-            use_container_width=True,
-            disabled=(not is_operativo or gia_attiva or not mid_s),
-            help=help_viewer or ("Prezzo live non disponibile" if not mid_s else None),
-        ):
-            store["attive"][strum_sel] = {
-                "strumento": strum_sel,
-                "timeframe": tf_code_sel,
-                "direzione": dir_sel,
-                "size": int(size_sel),
-                "modalita_ingresso": "A_MERCATO",
-                "trigger_price": None,
-                "trigger_condition": None,
-                "x_movimento_pip": float(x_pip),
-                "z_ritorno_pip": float(z_pip),
-                "y_stop_pip": float(y_pip),
-                "paracadute_kj_pip": float(para_pip),
-                "usa_candela_segnale_kj": bool(usa_sig_kj),
-                "attivo": True,
-                "stato": "ATTESA_INGRESSO",
-                "ciclo_num": 0,
-                "ultimo_kj": round(float(kj_s), dec) if kj_s is not None else None,
-                "posizione_aperta": None,
-                "signal_candle_active": False,
-                "signal_stop_price": None,
-                "last_candle_time": "",
-                "pnl_totale_eur": 0.0,
-                "storico_leg": [],
-                "avviata_il": now_it().strftime("%d/%m %H:%M:%S"),
-            }
-            salva_campagne_fx(conto, store)
-            st.success(f"⚡ Campagna Goldrush avviata su {strum_sel} ({dir_sel} {tf_lbl_sel})!")
-            time.sleep(0.4)
-            st.rerun()
+            st.markdown(
+                f"""
+                <style>
+                div[class*="st-key-btn_start_grfx_running_{conto}"] button,
+                div[class*="st-key-btn_start_grfx_running_{conto}"] button:disabled {{
+                    background: linear-gradient(135deg, #b91c1c 0%, #dc2626 100%) !important;
+                    border: 1px solid #f87171 !important;
+                    color: #ffffff !important;
+                    opacity: 1 !important;
+                    cursor: not-allowed !important;
+                }}
+                div[class*="st-key-btn_start_grfx_running_{conto}"] button p {{
+                    color: #ffffff !important;
+                    font-weight: 800 !important;
+                }}
+                </style>
+                """,
+                unsafe_allow_html=True,
+            )
+            st.button(
+                f"🔴 GOLDRUSH AVVIATO SU {strum_clean}",
+                key=f"btn_start_grfx_running_{conto}",
+                type="secondary",
+                use_container_width=True,
+                disabled=True,
+                help=f"Campagna Goldrush attiva su {strum_sel}. Usa STOP a destra per fermarla.",
+            )
+        else:
+            if st.button(
+                f"⚡ AVVIA GOLDRUSH {strum_sel} ({dir_sel} {tf_lbl_sel})",
+                key=f"btn_start_grfx_{conto}",
+                type="primary",
+                use_container_width=True,
+                disabled=(not is_operativo or not mid_s),
+                help=help_viewer or ("Prezzo live non disponibile" if not mid_s else None),
+            ):
+                store["attive"][strum_sel] = {
+                    "strumento": strum_sel,
+                    "timeframe": tf_code_sel,
+                    "direzione": dir_sel,
+                    "size": int(size_sel),
+                    "modalita_ingresso": "A_MERCATO",
+                    "trigger_price": None,
+                    "trigger_condition": None,
+                    "x_movimento_pip": float(x_pip),
+                    "z_ritorno_pip": float(z_pip),
+                    "y_stop_pip": float(y_pip),
+                    "paracadute_kj_pip": float(para_pip),
+                    "usa_candela_segnale_kj": bool(usa_sig_kj),
+                    "attivo": True,
+                    "stato": "ATTESA_INGRESSO",
+                    "ciclo_num": 0,
+                    "ultimo_kj": round(float(kj_s), dec) if kj_s is not None else None,
+                    "posizione_aperta": None,
+                    "signal_candle_active": False,
+                    "signal_stop_price": None,
+                    "last_candle_time": "",
+                    "pnl_totale_eur": 0.0,
+                    "storico_leg": [],
+                    "avviata_il": now_it().strftime("%d/%m %H:%M:%S"),
+                }
+                salva_campagne_fx(conto, store)
+                st.success(f"⚡ Campagna Goldrush avviata su {strum_sel} ({dir_sel} {tf_lbl_sel})!")
+                time.sleep(0.4)
+                st.rerun()
 
     # =========================================================================
     # COLONNA DESTRA: MONITORAGGIO CAMPAGNE ATTIVE
