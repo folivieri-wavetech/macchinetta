@@ -2957,14 +2957,19 @@ else:
         st.stop()
 
     mostra_goldfinger = (conto_selezionato == "DANY_REALE")
+    mostra_goldrush_demo = (conto_selezionato == "FIORDOK_DEMO")
     mostra_ombra = (conto_selezionato in ("DANY_DEMO", "BONGIOLO_DEMO", "FIORDOK_DEMO"))
     tab_goldfinger = None
+    tab_goldrush = None
     tab_ombra = None
 
     if is_regista:
         if mostra_goldfinger:
             tabs = st.tabs(["💼 Pfoglio", "📡 Radar", "🏆 GoldTrading", "📈 Trend", "🛡️ Range", "📋 Pos. Week", "🛑 Recovery", "📊 Stat", "📄 Report", "💻 Log", "🔐 Regia"])
             tab_portafoglio, tab_radar, tab_goldfinger, tab_trend, tab_operativa, tab_posizioni, tab_restore, tab_statistiche, tab_report, tab_console, tab_autorizzazioni = tabs
+        elif mostra_goldrush_demo and mostra_ombra:
+            tabs = st.tabs(["💼 Pfoglio", "📡 Radar", "📈 Trend", "⚡ Goldrush", "🛡️ Range", "👤 Ombra", "📋 Pos. Week", "🛑 Recovery", "📊 Stat", "📄 Report", "💻 Log", "🔐 Regia"])
+            tab_portafoglio, tab_radar, tab_trend, tab_goldrush, tab_operativa, tab_ombra, tab_posizioni, tab_restore, tab_statistiche, tab_report, tab_console, tab_autorizzazioni = tabs
         elif mostra_ombra:
             tabs = st.tabs(["💼 Pfoglio", "📡 Radar", "📈 Trend", "🛡️ Range", "👤 Ombra", "📋 Pos. Week", "🛑 Recovery", "📊 Stat", "📄 Report", "💻 Log", "🔐 Regia"])
             tab_portafoglio, tab_radar, tab_trend, tab_operativa, tab_ombra, tab_posizioni, tab_restore, tab_statistiche, tab_report, tab_console, tab_autorizzazioni = tabs
@@ -2975,6 +2980,9 @@ else:
         if mostra_goldfinger:
             tabs = st.tabs(["💼 Pfoglio", "📡 Radar", "🏆 GoldTrading", "📈 Trend", "🛡️ Range", "📄 Report"])
             tab_portafoglio, tab_radar, tab_goldfinger, tab_trend, tab_operativa, tab_report = tabs
+        elif mostra_goldrush_demo and mostra_ombra:
+            tabs = st.tabs(["💼 Pfoglio", "📡 Radar", "📈 Trend", "⚡ Goldrush", "🛡️ Range", "👤 Ombra", "📄 Report"])
+            tab_portafoglio, tab_radar, tab_trend, tab_goldrush, tab_operativa, tab_ombra, tab_report = tabs
         elif mostra_ombra:
             tabs = st.tabs(["💼 Pfoglio", "📡 Radar", "📈 Trend", "🛡️ Range", "👤 Ombra", "📄 Report"])
             tab_portafoglio, tab_radar, tab_trend, tab_operativa, tab_ombra, tab_report = tabs
@@ -5183,6 +5191,21 @@ else:
                     goldrush_tab.renderizza_tab_goldrush(conto=conto_selezionato)
                 except Exception as e_gr:
                     st.error(f"Errore caricamento Goldrush: {e_gr}")
+
+    if tab_goldrush is not None:
+        with tab_goldrush:
+            try:
+                import goldrush_fx_tab
+                goldrush_fx_tab.renderizza_tab_goldrush_fx(
+                    conto=conto_selezionato,
+                    config_strumenti=CONFIG_STRUMENTI,
+                    get_eur_rate_fn=get_eur_rate,
+                    load_candles_fn=carica_candele_locali_dash,
+                    calc_kj55_fn=calcola_kj55_da_candele_dash,
+                    calc_atr_fn=calcola_atr_da_candele_dash,
+                )
+            except Exception as e_gr:
+                st.error(f"Errore caricamento Goldrush: {e_gr}")
 
     if tab_ombra is not None:
         with tab_ombra:

@@ -2569,11 +2569,14 @@ _LAST_TREND_POS_CACHE = {"ts": 0.0, "data": [], "valid": False}
 def esegui_ciclo_trend():
     # Lettura prezzi live locali e posizioni aperte reali (a 0 chiamate API a IG)
     prezzi_live = {}
+    prezzi_bid_ask = {}
     posizioni_live_ig = []
     has_pos_live_data = False
+    stato_sys_mtime = 0.0
     if os.path.exists(STATO_SISTEMA):
         try:
-            if (time.time() - os.path.getmtime(STATO_SISTEMA)) > 30:
+            stato_sys_mtime = os.path.getmtime(STATO_SISTEMA)
+            if (time.time() - stato_sys_mtime) > 30:
                 try:
                     os.utime(STATO_SISTEMA, None)
                 except Exception:
@@ -2581,6 +2584,7 @@ def esegui_ciclo_trend():
             with open(STATO_SISTEMA, "r", encoding="utf-8") as f_st:
                 d_st = json.load(f_st)
                 prezzi_live = d_st.get("prezzi_live", {})
+                prezzi_bid_ask = d_st.get("prezzi_bid_ask", {})
                 posizioni_live_ig = d_st.get("posizioni", [])
                 has_pos_live_data = "posizioni" in d_st
         except Exception:
@@ -2642,6 +2646,84 @@ def esegui_ciclo_trend():
     if not headers:
         print_log("SISTEMA", "Manca token IG, impossibile proseguire.")
         return
+
+    # Gestione Goldrush FX Multi-Timeframe (solo FIORDOK_DEMO, senza toccare trend_deals)
+    if NOME_CONTO == "FIORDOK_DEMO":
+        try:
+            from goldrush_fx_engine import esegui_ciclo_goldrush_fx
+
+            def _gr_fx_open(nome_s, cfg_s, dir_s, size_s, tag_s):
+                epic_s = cfg_s.get("epic")
+                valuta_s = cfg_s.get("valuta", "EUR")
+                dec_s = int(cfg_s.get("decimali", 5))
+                size_str = str(int(size_s)) if float(size_s).is_integer() else str(size_s)
+                dir_ig = "BUY" if dir_s.upper() == "LONG" else "SELL"
+                p = {
+                    "epic": epic_s, "expiry": "-", "direction": dir_ig, "size": size_str,
+                    "orderType": "MARKET", "timeInForce": "EXECUTE_AND_ELIMINATE",
+                    "guaranteedStop": False, "forceOpen": True, "currencyCode": valuta_s
+                }
+                for _ in range(3):
+                    try:
+                        r = ig_api_request("POST", f"{BASE_URL}/positions/otc", headers, payload=p, timeout=10, logger_func=print_log)
+                        if r and r.status_code == 200:
+                            deal_ref = r.json().get("dealReference")
+                            if deal_ref:
+                                ok_c, conf_d = verifica_conferma_deal(deal_ref, headers)
+                                if ok_c and isinstance(conf_d, dict):
+                                    lvl_c = round(float(conf_d["level"]), dec_s) if conf_d.get("level") is not None else None
+                                    return True, lvl_c, conf_d.get("dealId")
+                        time.sleep(1.5)
+                    except Exception:
+                        time.sleep(1.5)
+                return False, None, None
+
+            def _gr_fx_close(nome_s, deal_id_s, dir_chiusura, size_s, tag_s):
+                h_del = headers.copy()
+                h_del["Version"] = "1"
+                h_del["_method"] = "DELETE"
+                size_str = str(int(size_s)) if float(size_s).is_integer() else str(size_s)
+                p = {"dealId": deal_id_s, "direction": dir_chiusura, "size": size_str, "orderType": "MARKET"}
+                for _ in range(3):
+                    try:
+                        r = ig_api_request("POST", f"{BASE_URL}/positions/otc", h_del, payload=p, timeout=10, logger_func=print_log)
+                        if r and r.status_code == 200:
+                            deal_ref = r.json().get("dealReference")
+                            if deal_ref:
+                                ok_c, conf_d = verifica_conferma_deal(deal_ref, headers)
+                                if ok_c:
+                                    return True
+                                if any(k in str(conf_d) for k in ("POSITION_NOT_FOUND", "deal-not-found", "POSITION_NOT_AVAILABLE_TO_CLOSE")):
+                                    return True
+                            else:
+                                return True
+                        elif r and r.status_code == 400 and any(k in r.text for k in ("POSITION_NOT_FOUND", "deal-not-found", "POSITION_NOT_AVAILABLE_TO_CLOSE")):
+                            return True
+                        time.sleep(1.5)
+                    except Exception:
+                        time.sleep(1.5)
+                return False
+
+            def _gr_fx_kj55(nome_s, tf_s):
+                return calcola_kj55_da_candele(carica_candele_locali(nome_s, tf_s), periods=55)
+
+            live_ids_gr = {str(p.get("position", {}).get("dealId")).strip() for p in posizioni_live_ig if p.get("position", {}).get("dealId")} if has_pos_live_data else None
+            esegui_ciclo_goldrush_fx(
+                conto=NOME_CONTO,
+                config_strumenti=CONFIG_STRUMENTI,
+                prezzi_live=prezzi_live,
+                prezzi_bid_ask=prezzi_bid_ask,
+                candele_appena_chiuse=candele_appena_chiuse,
+                get_kj55_fn=_gr_fx_kj55,
+                open_fn=_gr_fx_open,
+                close_fn=_gr_fx_close,
+                get_eur_rate_fn=get_eur_rate,
+                in_rollover=is_rollover_active(),
+                live_deal_ids=live_ids_gr,
+                pos_mtime=stato_sys_mtime,
+            )
+        except Exception as e_gr_fx:
+            print_log("SISTEMA", f"⚠️ Errore esegui_ciclo_goldrush_fx: {e_gr_fx}")
         
     if not has_pos_live_data:
         now_pos_ts = time.time()
@@ -3489,4 +3571,12 @@ if __name__ == "__main__":
         except Exception:
             pass
 
-        time.sleep(2.0)
+        sleep_sec = 2.0
+        if NOME_CONTO == "FIORDOK_DEMO":
+            try:
+                from goldrush_fx_engine import carica_campagne_fx
+                if carica_campagne_fx(NOME_CONTO).get("attive"):
+                    sleep_sec = 1.0
+            except Exception:
+                pass
+        time.sleep(sleep_sec)

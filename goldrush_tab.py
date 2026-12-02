@@ -32,9 +32,11 @@ def renderizza_tab_goldrush(conto):
     cfg = leggi_json_sicuro(paths["config"])
     stato = leggi_json_sicuro(paths["stato"])
     st_sys = leggi_json_sicuro(paths["stato_sistema"])
-    pos_live = leggi_json_sicuro(paths["posizioni"])
-    if not isinstance(pos_live, list):
-        pos_live = []
+    pos_live_raw = leggi_json_sicuro(paths["posizioni"], [])
+    if not isinstance(pos_live_raw, list) or len(pos_live_raw) == 0:
+        pos_live_raw = st_sys.get("posizioni", [])
+    from goldrush_engine import normalizza_posizioni_gold
+    pos_live = normalizza_posizioni_gold(pos_live_raw)
 
     tot_long = 0
     tot_short = 0
@@ -130,8 +132,7 @@ def renderizza_tab_goldrush(conto):
         st.markdown("<h4 style='color: #38bdf8; margin-bottom: 8px;'>⚙️ Parametri Goldrush</h4>", unsafe_allow_html=True)
 
         saved_pz1 = float(cfg.get("livello_1_prezzo") or 0.0)
-        saved_passo = float(cfg.get("passo_pip") or 6.0)
-        saved_size = int(cfg.get("size_scaglione") or 5)
+        saved_delta = int(cfg.get("delta_totale") or (delta_calcolato if delta_calcolato > 0 else 5))
         saved_soglia_inv = float(cfg.get("soglia_inversione_short") or 20.0)
         saved_tp_long = float(cfg.get("tp_long_h1") or 15.0)
         saved_sl_long = float(cfg.get("sl_long_pips") or 5.0)
@@ -181,7 +182,7 @@ def renderizza_tab_goldrush(conto):
         has_aperti = is_attivo and (len(aperti_att) > 0 or bool(long_attivo))
 
         pz_l1 = st.number_input(
-            "🎯 Prezzo Livello 1 (Partenza Short)",
+            "🎯 Prezzo Difesa Unica (Ingresso Short)",
             min_value=0.0,
             max_value=10000.0,
             value=float(val_default),
@@ -191,13 +192,7 @@ def renderizza_tab_goldrush(conto):
             disabled=(has_aperti or not is_operativo),
         )
 
-        cp, cs = st.columns(2)
-        with cp:
-            passo = st.number_input("Passo Difesa (pip)", min_value=1.0, max_value=50.0, value=saved_passo, step=1.0, key=f"gr_passo_{conto}", disabled=(has_aperti or not is_operativo))
-        with cs:
-            size_u = st.number_input("Size Tranche (Interi)", min_value=1, max_value=20, value=saved_size, step=1, key=f"gr_size_{conto}", disabled=(has_aperti or not is_operativo))
-
-        delta_input = st.number_input("Delta Contratti da Coprire", min_value=1, max_value=100, value=int(delta_calcolato if delta_calcolato > 0 else 15), step=1, key=f"gr_delta_{conto}", disabled=(has_aperti or not is_operativo))
+        delta_input = st.number_input("📦 Size Difesa Unica (Contratti)", min_value=1, max_value=100, value=int(delta_calcolato if delta_calcolato > 0 else saved_delta), step=1, key=f"gr_delta_{conto}", disabled=(has_aperti or not is_operativo))
 
         # --- PARAMETRI ESCLUSIVI GOLDRUSH (MODIFICABILI IN BASE ALLA VOLATILITÀ) ---
         st.markdown("<hr style='margin: 10px 0 8px 0; border-color: #334155;'>", unsafe_allow_html=True)
@@ -307,18 +302,15 @@ def renderizza_tab_goldrush(conto):
 
         has_modifiche = not has_aperti and (
             abs(float(pz_l1) - float(saved_pz1)) > 0.01 or
-            abs(float(passo) - float(saved_passo)) > 0.01 or
-            int(size_u) != int(saved_size)
+            int(delta_input) != int(cfg.get("delta_totale") or delta_input)
         )
         if has_modifiche and is_attivo:
-            if st.button(f"💾 Salva Modifiche a Caldo (L1 @ {pz_l1:.2f} • Passo {passo:.1f}p • Size {size_u})", key=f"btn_gr_agg_caldo_{conto}", type="primary", use_container_width=True, disabled=(not is_operativo)):
+            if st.button(f"💾 Salva Modifiche a Caldo (Livello @ {pz_l1:.2f} • Size {delta_input})", key=f"btn_gr_agg_caldo_{conto}", type="primary", use_container_width=True, disabled=(not is_operativo)):
                 if bid_live and float(pz_l1) >= float(bid_live):
-                    st.error(f"🛑 Il nuovo Livello 1 ({pz_l1:.2f}) deve essere inferiore al prezzo live ({float(bid_live):.2f})!")
+                    st.error(f"🛑 Il nuovo Livello ({pz_l1:.2f}) deve essere inferiore al prezzo live ({float(bid_live):.2f})!")
                 else:
                     new_cfg = cfg.copy()
                     new_cfg["livello_1_prezzo"] = float(pz_l1)
-                    new_cfg["passo_pip"] = float(passo)
-                    new_cfg["size_scaglione"] = int(size_u)
                     new_cfg["delta_totale"] = int(delta_input)
                     new_cfg["soglia_inversione_short"] = float(soglia_inv_inp)
                     new_cfg["tp_long_h1"] = float(tp_long_inp)
@@ -328,10 +320,8 @@ def renderizza_tab_goldrush(conto):
 
                     new_stato = stato.copy()
                     new_stato["livello_1_prezzo"] = float(pz_l1)
-                    new_stato["passo_pip"] = float(passo)
-                    new_stato["size_scaglione"] = int(size_u)
                     new_stato["delta_totale"] = int(delta_input)
-                    new_stato["scaglioni"] = calcola_scaglioni_interi(float(pz_l1), float(passo), int(size_u), int(delta_input))
+                    new_stato["scaglioni"] = calcola_scaglioni_interi(float(pz_l1), 6.0, int(delta_input), int(delta_input))
                     scrivi_json_sicuro(paths["stato"], new_stato)
                     st.session_state[ss_key] = float(pz_l1)
                     st.success("✅ Goldrush aggiornato a caldo!")
@@ -348,15 +338,13 @@ def renderizza_tab_goldrush(conto):
                     st.error("🛑 Impossibile avviare Goldrush mentre Goldfinger è attivo!")
                     st.rerun()
                 if pz_l1 <= 0:
-                    st.error("🛑 Inserisci un prezzo valido per il Livello 1 prima di avviare!")
+                    st.error("🛑 Inserisci un prezzo valido per il Livello di ingresso prima di avviare!")
                 elif bid_live and pz_l1 >= float(bid_live):
-                    st.error(f"🛑 Il Livello 1 ({pz_l1:.2f}) deve essere inferiore al prezzo live ({float(bid_live):.2f})!")
+                    st.error(f"🛑 Il Livello ({pz_l1:.2f}) deve essere inferiore al prezzo live ({float(bid_live):.2f})!")
                 else:
                     new_cfg = {
                         "attivo": True,
                         "livello_1_prezzo": float(pz_l1),
-                        "passo_pip": float(passo),
-                        "size_scaglione": int(size_u),
                         "delta_totale": int(delta_input),
                         "soglia_inversione_short": float(soglia_inv_inp),
                         "tp_long_h1": float(tp_long_inp),
@@ -466,7 +454,7 @@ def renderizza_tab_goldrush(conto):
 
         scaglioni = stato.get("scaglioni", [])
         if (not is_attivo or not scaglioni) and pz_l1 > 0 and not long_attivo:
-            scaglioni = calcola_scaglioni_interi(pz_l1, passo, size_u, delta_input)
+            scaglioni = calcola_scaglioni_interi(pz_l1, 6.0, delta_input, delta_input)
 
         if scaglioni and not long_attivo:
             tab_rows = ""
@@ -521,7 +509,7 @@ def renderizza_tab_goldrush(conto):
             nuovo_delta = max(0, tot_long - tot_short)
             pz_rif = float(cfg.get("livello_1_prezzo") or pz_l1 or 0.0)
             if pz_rif > 0:
-                nuovi_sc = calcola_scaglioni_interi(pz_rif, float(passo), int(size_u), int(nuovo_delta))
+                nuovi_sc = calcola_scaglioni_interi(pz_rif, 6.0, int(nuovo_delta), int(nuovo_delta))
                 new_cfg = cfg.copy()
                 new_cfg["delta_totale"] = int(nuovo_delta)
                 scrivi_json_sicuro(paths["config"], new_cfg)

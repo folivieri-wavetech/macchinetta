@@ -87,9 +87,54 @@ def invia_notifica(titolo, messaggio, tags="zap", cooldown_identico_sec=60, max_
         pass
 
 
+def normalizza_posizioni_gold(raw_list):
+    out = []
+    for p in (raw_list or []):
+        if isinstance(p, dict) and "position" in p and "market" in p:
+            pos = p.get("position") or {}
+            mkt = p.get("market") or {}
+            out.append({
+                "dealId": pos.get("dealId"),
+                "instrument": mkt.get("instrumentName", ""),
+                "epic": mkt.get("epic", ""),
+                "direction": pos.get("direction", ""),
+                "size": pos.get("size") or pos.get("dealSize") or 0,
+                "openLevel": pos.get("level") or pos.get("openLevel") or 0,
+                "bid": mkt.get("bid"),
+                "offer": mkt.get("offer"),
+            })
+        elif isinstance(p, dict):
+            out.append(p)
+    return out
+
+
 class GoldrushEngine:
-    def __init__(self):
-        self.cfg = dotenv_values(ENV_FILE)
+    def __init__(self, conto="DANY_REALE"):
+        self.conto = conto
+        if conto == "DANY_REALE":
+            self.conto_dir = CONTO_DIR
+            self.env_file = ENV_FILE
+            self.token_file = TOKEN_FILE
+            self.stato_file = STATO_FILE
+            self.posizioni_file = POSIZIONI_FILE
+            self.config_file = CONFIG_GOLDRUSH_FILE
+            self.stato_gr_file = STATO_GOLDRUSH_FILE
+            self.log_file = LOG_FILE
+        else:
+            c_dir = os.path.join(ROOT_DIR, conto)
+            if not os.path.exists(c_dir):
+                c_dir = os.path.join("/data", conto)
+            self.conto_dir = c_dir
+            self.env_file = os.path.join(c_dir, ".env")
+            self.token_file = os.path.join(c_dir, "token_ig.json")
+            self.stato_file = os.path.join(c_dir, "stato_sistema.json")
+            self.posizioni_file = os.path.join(c_dir, "posizioni_aperte.json")
+            self.config_file = os.path.join(c_dir, "config_goldrush.json")
+            self.stato_gr_file = os.path.join(c_dir, "stato_goldrush.json")
+            self.log_file = os.path.join(c_dir, "goldrush.log")
+
+        self.base_url = "https://api.ig.com/gateway/deal" if "_REALE" in conto.upper() else "https://demo-api.ig.com/gateway/deal"
+        self.cfg = dotenv_values(self.env_file)
         self.api_key = self.cfg.get("IG_API_KEY")
         self.target_account_id = self.cfg.get("IG_ACCOUNT_ID", "DUACG").strip()
         self.ultimo_tentativo_ordine = 0
@@ -97,11 +142,57 @@ class GoldrushEngine:
         self.cache_prezzo_live = (None, None)
         self.carica_stato()
 
+    def _log(self, msg):
+        ora = now_it().strftime("%d/%m %H:%M:%S")
+        riga = f"[{ora}] [GOLDRUSH:{self.conto}] {msg}"
+        print(riga)
+        try:
+            righe = []
+            if os.path.exists(self.log_file):
+                with open(self.log_file, "r", encoding="utf-8") as f:
+                    righe = f.readlines()
+            righe.append(riga + "\n")
+            if len(righe) > 2000:
+                righe = righe[-2000:]
+            with open(self.log_file, "w", encoding="utf-8") as f:
+                f.writelines(righe)
+        except Exception:
+            pass
+
+    def _notifica(self, titolo, messaggio, tags="zap", cooldown_identico_sec=60):
+        if self.conto == "FIORDOK_DEMO":
+            return
+        try:
+            cfg = dotenv_values(self.env_file)
+            topic = cfg.get("NTFY_TOPIC")
+            if not topic:
+                return
+            try:
+                from Sistema.notifiche_manager import invia_notifica as invia_notifica_centralizzata
+                invia_notifica_centralizzata(
+                    topic=topic,
+                    titolo=titolo,
+                    messaggio=messaggio,
+                    tags=tags,
+                    prioritario=True,
+                    prefisso_conto=f"GOLDRUSH-{self.conto}",
+                    cooldown_dedup_sec=cooldown_identico_sec
+                )
+                return
+            except Exception:
+                pass
+            ora = now_it().strftime("%H:%M:%S")
+            body = f"[{ora}] {messaggio}"
+            headers = {"Title": f"[GOLDRUSH-{self.conto}] {titolo}".encode('utf-8'), "Tags": tags, "Priority": "high"}
+            requests.post(f"https://ntfy.sh/{topic}", data=body.encode('utf-8'), headers=headers, timeout=5)
+        except Exception:
+            pass
+
     def carica_token(self):
-        if not os.path.exists(TOKEN_FILE):
+        if not os.path.exists(self.token_file):
             return None, None
         try:
-            with open(TOKEN_FILE, "r", encoding="utf-8") as f:
+            with open(self.token_file, "r", encoding="utf-8") as f:
                 d = json.load(f)
                 return d.get("CST"), d.get("X-SECURITY-TOKEN")
         except Exception:
@@ -119,34 +210,34 @@ class GoldrushEngine:
         }
 
     def carica_config(self):
-        if not os.path.exists(CONFIG_GOLDRUSH_FILE):
+        if not os.path.exists(self.config_file):
             return {}
         try:
-            with open(CONFIG_GOLDRUSH_FILE, "r", encoding="utf-8") as f:
+            with open(self.config_file, "r", encoding="utf-8") as f:
                 return json.load(f)
         except Exception:
             return {}
 
     def salva_config(self, cfg_data):
         try:
-            tmp = f"{CONFIG_GOLDRUSH_FILE}.tmp.{os.getpid()}_{uuid.uuid4().hex[:8]}"
+            tmp = f"{self.config_file}.tmp.{os.getpid()}_{uuid.uuid4().hex[:8]}"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(cfg_data, f, indent=4)
-            os.replace(tmp, CONFIG_GOLDRUSH_FILE)
+            os.replace(tmp, self.config_file)
         except Exception as e:
-            print_log(f"⚠️ Errore salvataggio config_goldrush: {e}")
+            self._log(f"⚠️ Errore salvataggio config_goldrush: {e}")
 
     def carica_stato(self):
-        if os.path.exists(STATO_GOLDRUSH_FILE):
+        if os.path.exists(self.stato_gr_file):
             try:
-                with open(STATO_GOLDRUSH_FILE, "r", encoding="utf-8") as f:
+                with open(self.stato_gr_file, "r", encoding="utf-8") as f:
                     self.stato = json.load(f)
                     return
             except Exception:
                 pass
         self.stato = {
             "attivo": False,
-            "stato_operativo": "IDLE",  # IDLE, ARMED_ROLLOVER, RUNNING, FASE_LONG
+            "stato_operativo": "IDLE",
             "livello_1_prezzo": None,
             "passo_pip": 6.0,
             "size_scaglione": 5,
@@ -174,12 +265,34 @@ class GoldrushEngine:
     def salva_stato(self):
         self.stato["ultimo_aggiornamento"] = now_it().strftime("%Y-%m-%d %H:%M:%S")
         try:
-            tmp = f"{STATO_GOLDRUSH_FILE}.tmp.{os.getpid()}_{uuid.uuid4().hex[:8]}"
+            tmp = f"{self.stato_gr_file}.tmp.{os.getpid()}_{uuid.uuid4().hex[:8]}"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(self.stato, f, indent=4)
-            os.replace(tmp, STATO_GOLDRUSH_FILE)
+            os.replace(tmp, self.stato_gr_file)
         except Exception as e:
-            print_log(f"⚠️ Errore salvataggio stato_goldrush: {e}")
+            self._log(f"⚠️ Errore salvataggio stato_goldrush: {e}")
+
+    def leggi_posizioni_normalizzate(self):
+        if os.path.exists(self.posizioni_file):
+            try:
+                mtime = os.path.getmtime(self.posizioni_file)
+                with open(self.posizioni_file, "r", encoding="utf-8") as f:
+                    d = json.load(f)
+                    if isinstance(d, list):
+                        return normalizza_posizioni_gold(d), mtime
+            except Exception:
+                pass
+        if os.path.exists(self.stato_file):
+            try:
+                mtime = os.path.getmtime(self.stato_file)
+                with open(self.stato_file, "r", encoding="utf-8") as f:
+                    st_d = json.load(f)
+                    pos = st_d.get("posizioni", [])
+                    if isinstance(pos, list):
+                        return normalizza_posizioni_gold(pos), mtime
+            except Exception:
+                pass
+        return [], 0.0
 
     def is_in_rollover(self):
         t = now_it().time()
@@ -191,33 +304,23 @@ class GoldrushEngine:
         if delta_tot <= 0 or pz_start is None or pz_start <= 0:
             return []
 
-        num_scaglioni = max(1, int(delta_tot) // int(size_unit))
-        sizes = [int(size_unit)] * num_scaglioni
-        residuo = int(delta_tot) - sum(sizes)
-        if residuo > 0:
-            sizes[-1] += int(residuo)
-
-        scaglioni = []
-        for i, sz in enumerate(sizes):
-            pz_lvl = round(pz_start - (i * passo), 2)
-            scaglioni.append({
-                "numero": i + 1,
-                "prezzo_target": pz_lvl,
-                "size": int(sz),
-                "stato": "IN_ATTESA",
-                "deal_id": None,
-                "open_price": None,
-                "sl_price": None,
-                "tp_price": None,
-                "opened_at": None
-            })
-        return scaglioni
+        return [{
+            "numero": 1,
+            "prezzo_target": round(float(pz_start), 2),
+            "size": int(delta_tot),
+            "stato": "IN_ATTESA",
+            "deal_id": None,
+            "open_price": None,
+            "sl_price": None,
+            "tp_price": None,
+            "opened_at": None
+        }]
 
     def ottieni_prezzo_live_gold(self):
-        if os.path.exists(STATO_FILE):
+        if os.path.exists(self.stato_file):
             try:
-                if (time.time() - os.path.getmtime(STATO_FILE)) < 20:
-                    with open(STATO_FILE, "r", encoding="utf-8") as f:
+                if (time.time() - os.path.getmtime(self.stato_file)) < 20:
+                    with open(self.stato_file, "r", encoding="utf-8") as f:
                         d_st = json.load(f)
                         p_ba = d_st.get("prezzi_bid_ask", {}).get("Spot Gold")
                         if p_ba and "bid" in p_ba and "ask" in p_ba:
@@ -226,19 +329,14 @@ class GoldrushEngine:
             except Exception:
                 pass
 
-        if os.path.exists(POSIZIONI_FILE):
-            try:
-                if (time.time() - os.path.getmtime(POSIZIONI_FILE)) < 20:
-                    with open(POSIZIONI_FILE, "r", encoding="utf-8") as f:
-                        pos_arr = json.load(f)
-                        for p in pos_arr:
-                            if "GOLD" in str(p.get("instrument", "")).upper() or "CFDGOLD" in str(p.get("epic", "")).upper():
-                                b_val, o_val = p.get("bid"), p.get("offer")
-                                if b_val and o_val:
-                                    self.cache_prezzo_live = (float(b_val), float(o_val))
-                                    return self.cache_prezzo_live
-            except Exception:
-                pass
+        pos_arr, pos_mtime = self.leggi_posizioni_normalizzate()
+        if pos_arr and (time.time() - pos_mtime) < 20:
+            for p in pos_arr:
+                if "GOLD" in str(p.get("instrument", "")).upper() or "CFDGOLD" in str(p.get("epic", "")).upper():
+                    b_val, o_val = p.get("bid"), p.get("offer")
+                    if b_val and o_val:
+                        self.cache_prezzo_live = (float(b_val), float(o_val))
+                        return self.cache_prezzo_live
 
         for c_demo in ["FIORDOK_DEMO", "BONGIOLO_DEMO", "DANY_DEMO"]:
             cand_paths = [
@@ -265,7 +363,7 @@ class GoldrushEngine:
         self.ultimo_fallback_markets = now_t
         headers = self.get_auth_headers("3")
         try:
-            r = requests.get(f"{BASE_URL}/markets/{EPIC_GOLD}", headers=headers, timeout=5)
+            r = requests.get(f"{self.base_url}/markets/{EPIC_GOLD}", headers=headers, timeout=5)
             if r.status_code == 200:
                 snap = r.json().get("snapshot", {})
                 bid = snap.get("bid")
@@ -274,7 +372,7 @@ class GoldrushEngine:
                     self.cache_prezzo_live = (float(bid), float(offer))
                     return self.cache_prezzo_live
             elif r.status_code == 401:
-                print_log("🔄 Token non valido su /markets: ricarico credenziali...")
+                self._log("🔄 Token non valido su /markets: ricarico credenziali...")
                 self.carica_token()
         except Exception:
             pass
@@ -301,33 +399,33 @@ class GoldrushEngine:
         dir_lbl = "SHORT" if direction == "SELL" else "LONG"
         lbl_sc = f" [{etichetta}]" if etichetta else ""
         try:
-            r = requests.post(f"{BASE_URL}/positions/otc", headers=headers, json=payload, timeout=5)
+            r = requests.post(f"{self.base_url}/positions/otc", headers=headers, json=payload, timeout=5)
             if r.status_code == 200:
                 deal_ref = r.json().get("dealReference")
-                print_log(f"📤 Ordine {dir_lbl} inviato a IG{lbl_sc} [dealRef: {deal_ref}]. Verifica rapida...")
+                self._log(f"📤 Ordine {dir_lbl} inviato a IG{lbl_sc} [dealRef: {deal_ref}]. Verifica rapida...")
 
                 for _ in range(3):
                     time.sleep(1.0)
                     try:
-                        r_conf = requests.get(f"{BASE_URL}/confirms/{deal_ref}", headers=self.get_auth_headers("1"), timeout=4)
+                        r_conf = requests.get(f"{self.base_url}/confirms/{deal_ref}", headers=self.get_auth_headers("1"), timeout=4)
                         if r_conf.status_code == 200:
                             c_data = r_conf.json()
                             deal_status = c_data.get("dealStatus")
                             if deal_status == "ACCEPTED":
                                 deal_id = c_data.get("dealId")
                                 lvl = float(c_data.get("level", 0.0))
-                                print_log(f"✅ Confermato {dir_lbl}{lbl_sc}: {size} mini @ {lvl:.2f} [ID: {deal_id}]")
+                                self._log(f"✅ Confermato {dir_lbl}{lbl_sc}: {size} mini @ {lvl:.2f} [ID: {deal_id}]")
                                 return True, deal_id, lvl
                             elif deal_status == "REJECTED":
-                                print_log(f"❌ Ordine {dir_lbl} rifiutato da IG{lbl_sc}: {c_data.get('reason')}")
+                                self._log(f"❌ Ordine {dir_lbl} rifiutato da IG{lbl_sc}: {c_data.get('reason')}")
                                 return False, None, None
                     except Exception:
                         pass
-                print_log(f"⚠️ Verifica timeout {dir_lbl}{lbl_sc} su IG dopo 3s.")
+                self._log(f"⚠️ Verifica timeout {dir_lbl}{lbl_sc} su IG dopo 3s.")
             else:
-                print_log(f"⚠️ Errore apertura {dir_lbl}{lbl_sc}: HTTP {r.status_code} - {r.text}")
+                self._log(f"⚠️ Errore apertura {dir_lbl}{lbl_sc}: HTTP {r.status_code} - {r.text}")
         except Exception as e:
-            print_log(f"⚠️ Eccezione apertura {dir_lbl}{lbl_sc}: {e}")
+            self._log(f"⚠️ Eccezione apertura {dir_lbl}{lbl_sc}: {e}")
         return False, None, None
 
     def apri_short_mercato(self, size, numero_scaglione=None):
@@ -350,31 +448,31 @@ class GoldrushEngine:
         }
         pos_lbl = "SHORT" if close_direction == "BUY" else "LONG"
         try:
-            r = requests.post(f"{BASE_URL}/positions/otc", headers=headers, json=payload, timeout=8)
+            r = requests.post(f"{self.base_url}/positions/otc", headers=headers, json=payload, timeout=8)
             if r.status_code == 200:
                 deal_ref = r.json().get("dealReference")
                 for _ in range(4):
                     time.sleep(1.2)
-                    r_conf = requests.get(f"{BASE_URL}/confirms/{deal_ref}", headers=self.get_auth_headers("1"), timeout=8)
+                    r_conf = requests.get(f"{self.base_url}/confirms/{deal_ref}", headers=self.get_auth_headers("1"), timeout=8)
                     if r_conf.status_code == 200:
                         c_data = r_conf.json()
                         st = c_data.get("dealStatus")
                         if st == "ACCEPTED":
                             lvl = float(c_data.get("level", 0.0))
                             pnl = float(c_data.get("profit", 0.0) or 0.0)
-                            print_log(f"✅ Chiuso {pos_lbl} ({deal_id}): {size} contratti @ {lvl:.2f} [PnL: {pnl:+.2f} €]")
+                            self._log(f"✅ Chiuso {pos_lbl} ({deal_id}): {size} contratti @ {lvl:.2f} [PnL: {pnl:+.2f} €]")
                             return True, lvl, pnl
                         elif st == "REJECTED":
-                            print_log(f"❌ Rifiuto chiusura {pos_lbl} {deal_id}: {c_data.get('reason')}")
+                            self._log(f"❌ Rifiuto chiusura {pos_lbl} {deal_id}: {c_data.get('reason')}")
                             break
             else:
                 err_text = r.text.upper()
                 if any(k in err_text for k in ("POSITION_NOT_FOUND", "ALREADY_CLOSED", "ORDER_NOT_FOUND")):
-                    print_log(f"ℹ️ Posizione {pos_lbl} {deal_id} già chiusa su IG.")
+                    self._log(f"ℹ️ Posizione {pos_lbl} {deal_id} già chiusa su IG.")
                     return True, 0.0, 0.0
-                print_log(f"⚠️ Errore chiusura {pos_lbl} {deal_id}: HTTP {r.status_code} - {r.text}")
+                self._log(f"⚠️ Errore chiusura {pos_lbl} {deal_id}: HTTP {r.status_code} - {r.text}")
         except Exception as e:
-            print_log(f"⚠️ Eccezione chiusura {pos_lbl} {deal_id}: {e}")
+            self._log(f"⚠️ Eccezione chiusura {pos_lbl} {deal_id}: {e}")
         return False, None, None
 
     def chiudi_short_mercato(self, deal_id, size):
@@ -405,7 +503,7 @@ class GoldrushEngine:
         cfg_sync["tp_manuale"] = None
         cfg_sync["aggiornato_il"] = now_it().strftime("%Y-%m-%d %H:%M:%S")
         self.salva_config(cfg_sync)
-        print_log(f"🛡️ GOLDRUSH RIARMATO @ {soglia_riarmo:.2f} [{desc_riarmo}] ({len(nuovi_scaglioni)} difese, Delta {delta}).")
+        self._log(f"🛡️ GOLDRUSH RIARMATO @ {soglia_riarmo:.2f} [{desc_riarmo}] ({len(nuovi_scaglioni)} difese, Delta {delta}).")
 
     def ciclo_operativo(self):
         config_ui = self.carica_config()
@@ -414,7 +512,7 @@ class GoldrushEngine:
         # 1. GESTIONE STOP
         if not is_attivo_ui:
             if self.stato.get("attivo"):
-                print_log("🛑 Rilevato comando STOP da Dashboard. Goldrush si arresta e passa il controllo a manuale.")
+                self._log("🛑 Rilevato comando STOP da Dashboard. Goldrush si arresta e passa il controllo a manuale.")
                 self.stato["attivo"] = False
                 self.stato["stato_operativo"] = "IDLE"
                 self.stato["scaglioni"] = []
@@ -428,12 +526,12 @@ class GoldrushEngine:
         # 2. GESTIONE AVVIO
         if not self.stato.get("attivo") and is_attivo_ui:
             # Mutua esclusione con Goldfinger
-            cfg_gf_path = os.path.join(CONTO_DIR, "config_goldfinger.json")
+            cfg_gf_path = os.path.join(self.conto_dir, "config_goldfinger.json")
             if os.path.exists(cfg_gf_path):
                 try:
                     with open(cfg_gf_path, "r", encoding="utf-8") as f_gf:
                         if json.load(f_gf).get("attivo", False):
-                            print_log("🛑 Blocco mutua esclusione: Goldfinger è già attivo! Avvio Goldrush annullato.")
+                            self._log("🛑 Blocco mutua esclusione: Goldfinger è già attivo! Avvio Goldrush annullato.")
                             config_ui["attivo"] = False
                             self.salva_config(config_ui)
                             return
@@ -441,9 +539,9 @@ class GoldrushEngine:
                     pass
 
             pz_start = config_ui.get("livello_1_prezzo")
-            passo = float(config_ui.get("passo_pip", 6.0))
-            sz = int(config_ui.get("size_scaglione", 5))
-            delta = int(config_ui.get("delta_totale", 15))
+            delta = int(config_ui.get("delta_totale", 5))
+            passo = 6.0
+            sz = delta
             soglia_inv = float(config_ui.get("soglia_inversione_short", 20.0))
             tp_long = float(config_ui.get("tp_long_h1", 15.0))
             sl_long = float(config_ui.get("sl_long_pips", 5.0))
@@ -462,16 +560,16 @@ class GoldrushEngine:
                     self.stato["scaglioni"] = []
                     self.stato["long_attivo"] = None
                     self.salva_stato()
-                    print_log(f"⚡ Goldrush armato in sentinella TP Manuale @ {self.stato['tp_manuale']:.2f}.")
+                    self._log(f"⚡ Goldrush armato in sentinella TP Manuale @ {self.stato['tp_manuale']:.2f}.")
                     return
-                print_log("🛑 Errore: Livello 1 non impostato o non valido. Avvio annullato.")
+                self._log("🛑 Errore: Livello 1 non impostato o non valido. Avvio annullato.")
                 config_ui["attivo"] = False
                 self.salva_config(config_ui)
                 return
 
             bid_curr, _ = self.ottieni_prezzo_live_gold()
             if bid_curr and pz_start >= bid_curr:
-                print_log(f"🛑 Blocco Sicurezza Goldrush: Livello 1 ({pz_start:.2f}) >= Prezzo Live Bid ({bid_curr:.2f}). Avvio annullato.")
+                self._log(f"🛑 Blocco Sicurezza Goldrush: Livello 1 ({pz_start:.2f}) >= Prezzo Live Bid ({bid_curr:.2f}). Avvio annullato.")
                 config_ui["attivo"] = False
                 self.salva_config(config_ui)
                 return
@@ -492,8 +590,8 @@ class GoldrushEngine:
             cfg_tp_init = config_ui.get("tp_manuale")
             self.stato["tp_manuale"] = float(cfg_tp_init) if (cfg_tp_init is not None and str(cfg_tp_init).strip() != "" and float(cfg_tp_init) > 0) else None
             self.salva_stato()
-            print_log(f"⚡ GOLDRUSH AVVIATO: L1 @ {pz_start:.2f}, Passo {passo}p, Size {sz}, Delta {delta}, Inv H1 {soglia_inv}p, TP Long H1 {tp_long}p, SL Long {sl_long}p.")
-            invia_notifica("AVVIO GOLDRUSH", f"Guardia avviata: L1 @ {pz_start:.2f}, Delta {delta}, Inv -{soglia_inv}p / TP Long +{tp_long}p.", "zap")
+            self._log(f"⚡ GOLDRUSH AVVIATO: Difesa Unica @ {pz_start:.2f}, Size {delta} mini, Inv H1 {soglia_inv}p, TP Long H1 {tp_long}p, SL Long {sl_long}p.")
+            self._notifica("AVVIO GOLDRUSH", f"Guardia avviata: Difesa Unica @ {pz_start:.2f} (-{delta} mini), Inv -{soglia_inv}p / TP Long +{tp_long}p.", "zap")
 
         # 2a. AGGIORNAMENTO PARAMETRI GOLDRUSH (soglia_inversione_short, tp_long_h1, sl_long_pips) SEMPRE CONSENTITO
         if self.stato.get("attivo") and is_attivo_ui:
@@ -509,7 +607,7 @@ class GoldrushEngine:
                     la = self.stato["long_attivo"]
                     la["tp_h1_target"] = round(float(la["open_price"]) + float(self.stato.get("tp_long_h1", 15.0)), 2)
                 self.salva_stato()
-                print_log(f"🔄 Parametri Goldrush aggiornati: Inv H1 = {self.stato.get('soglia_inversione_short')}p, TP Long H1 = {self.stato.get('tp_long_h1')}p, SL Long = {self.stato.get('sl_long_pips')}p")
+                self._log(f"🔄 Parametri Goldrush aggiornati: Inv H1 = {self.stato.get('soglia_inversione_short')}p, TP Long H1 = {self.stato.get('tp_long_h1')}p, SL Long = {self.stato.get('sl_long_pips')}p")
 
         # 2b. GESTIONE AGGIORNAMENTO LIVELLO, PASSO, SIZE O DELTA A CALDO (se non ci sono posizioni aperte)
         if self.stato.get("attivo") and is_attivo_ui and not self.stato.get("long_attivo"):
@@ -544,7 +642,7 @@ class GoldrushEngine:
                     self.stato["minimo_discesa"] = None
                     self.stato["minimo_precedente"] = None
                     self.salva_stato()
-                    print_log(f"🔄 Aggiornamento a caldo Goldrush: L1 = {target_pz1:.2f}, Passo = {passo_c}p, Size = {sz_c}, Delta = {target_delta}")
+                    self._log(f"🔄 Aggiornamento a caldo Goldrush: L1 = {target_pz1:.2f}, Passo = {passo_c}p, Size = {sz_c}, Delta = {target_delta}")
 
         # 2c. GESTIONE TS MANUALE
         cfg_ts_man = config_ui.get("ts_manuale")
@@ -571,7 +669,7 @@ class GoldrushEngine:
             for s in aperti_man:
                 s["sl_price"] = cfg_ts_man
             self.salva_stato()
-            print_log(f"🎯 TS Manuale impostato a {cfg_ts_man:.2f} per {len(aperti_man)} difese.")
+            self._log(f"🎯 TS Manuale impostato a {cfg_ts_man:.2f} per {len(aperti_man)} difese.")
         elif stato_ts_man is not None and cfg_ts_man is None:
             max_prec = self.stato.get("massimo_ora_chiusa") or self.stato.get("massimo_ora_in_corso")
             if max_prec is None:
@@ -583,7 +681,7 @@ class GoldrushEngine:
             for s in aperti_man:
                 s["sl_price"] = ts_virtuale
             self.salva_stato()
-            print_log(f"🔄 TS Manuale disattivato. Ricalcolato TS virtuale a {ts_virtuale:.2f}.")
+            self._log(f"🔄 TS Manuale disattivato. Ricalcolato TS virtuale a {ts_virtuale:.2f}.")
 
         # 2d. GESTIONE TP MANUALE
         cfg_tp_man = config_ui.get("tp_manuale")
@@ -610,27 +708,27 @@ class GoldrushEngine:
             for s in aperti_tp:
                 s["tp_price"] = cfg_tp_man
             self.salva_stato()
-            print_log(f"🎯 TP Manuale impostato a {cfg_tp_man:.2f} per {len(aperti_tp)} difese.")
+            self._log(f"🎯 TP Manuale impostato a {cfg_tp_man:.2f} per {len(aperti_tp)} difese.")
         elif stato_tp_man is not None and cfg_tp_man is None:
             self.stato["tp_manuale"] = None
             aperti_tp = [s for s in self.stato.get("scaglioni", []) if s.get("stato") in ("APERTO", "PROTETTO_BE", "RECUPERATO")]
             for s in aperti_tp:
                 s["tp_price"] = None
             self.salva_stato()
-            print_log("🔄 TP Manuale disattivato.")
+            self._log("🔄 TP Manuale disattivato.")
 
         # 3. VERIFICA FINESTRA ROLLOVER
         if self.is_in_rollover():
             if self.stato.get("stato_operativo") != "ARMED_ROLLOVER":
                 self.stato["stato_operativo"] = "ARMED_ROLLOVER"
                 self.salva_stato()
-                print_log("🌙 Pausa Rollover serale attiva (22:55 - 00:15). Monitoraggio silente.")
+                self._log("🌙 Pausa Rollover serale attiva (22:55 - 00:15). Monitoraggio silente.")
             return
         else:
             if self.stato.get("stato_operativo") == "ARMED_ROLLOVER":
                 self.stato["stato_operativo"] = "FASE_LONG" if self.stato.get("long_attivo") else "RUNNING"
                 self.salva_stato()
-                print_log("🟢 Fine Pausa Rollover. Goldrush operativo a mercato.")
+                self._log("🟢 Fine Pausa Rollover. Goldrush operativo a mercato.")
 
         # 4. LETTURA PREZZO LIVE
         bid, ask = self.ottieni_prezzo_live_gold()
@@ -643,13 +741,10 @@ class GoldrushEngine:
         scaglioni = self.stato.get("scaglioni", [])
 
         # RICONCILIAZIONE BIDIREZIONALE CON IG
-        if os.path.exists(POSIZIONI_FILE):
+        pos_data, file_mtime = self.leggi_posizioni_normalizzate()
+        if pos_data and (time.time() - file_mtime) < 45.0:
             try:
-                file_mtime = os.path.getmtime(POSIZIONI_FILE)
-                if (time.time() - file_mtime) < 45.0:
-                    with open(POSIZIONI_FILE, "r", encoding="utf-8") as f_pos:
-                        pos_data = json.load(f_pos)
-                    if isinstance(pos_data, list):
+                if isinstance(pos_data, list):
                         live_deals = {str(p.get("dealId")) for p in pos_data if p.get("dealId")}
                         reconciled = False
                         now_ts = time.time()
@@ -668,7 +763,7 @@ class GoldrushEngine:
                                 if deal_id_str not in live_deals:
                                     s["missed_count"] = s.get("missed_count", 0) + 1
                                     if s["missed_count"] >= 3:
-                                        print_log(f"🔄 Riconciliazione IG: Difesa {s.get('numero')} [dealId: {deal_id_str}] chiusa esternamente.")
+                                        self._log(f"🔄 Riconciliazione IG: Difesa {s.get('numero')} [dealId: {deal_id_str}] chiusa esternamente.")
                                         s["stato"] = "CHIUSO"
                                         s["missed_count"] = 0
                                         reconciled = True
@@ -683,7 +778,7 @@ class GoldrushEngine:
                                 if la_id not in live_deals:
                                     la["missed_count"] = la.get("missed_count", 0) + 1
                                     if la["missed_count"] >= 3:
-                                        print_log(f"🔄 Riconciliazione IG: Long Goldrush [dealId: {la_id}] chiuso esternamente. Riarmo su SL {la.get('sl_price'):.2f}.")
+                                        self._log(f"🔄 Riconciliazione IG: Long Goldrush [dealId: {la_id}] chiuso esternamente. Riarmo su SL {la.get('sl_price'):.2f}.")
                                         sl_rif = float(la.get("sl_price"))
                                         self.stato["long_attivo"] = None
                                         passo_r = float(self.stato.get("passo_pip", 6.0))
@@ -720,7 +815,7 @@ class GoldrushEngine:
                     sl_long_lvl = float(la["sl_price"])
 
                     if bid >= target_tp_long:
-                        print_log(f"🏆 [CHIUSURA H1] TP LONG RAGGIUNTO: Close {bid:.2f} >= {target_tp_long:.2f} (+{tp_long_pips:.1f}p da entry {long_entry:.2f}). Chiudo i {la['size']} LONG!")
+                        self._log(f"🏆 [CHIUSURA H1] TP LONG RAGGIUNTO: Close {bid:.2f} >= {target_tp_long:.2f} (+{tp_long_pips:.1f}p da entry {long_entry:.2f}). Chiudo i {la['size']} LONG!")
                         ok_cl, lvl_cl, pnl_cl = self.chiudi_long_mercato(la["deal_id"], la["size"])
                         if ok_cl:
                             self.stato["pnl_sessione"] += pnl_cl
@@ -739,16 +834,16 @@ class GoldrushEngine:
                             sz_r = int(self.stato.get("size_scaglione", 5))
                             delta_r = int(self.stato.get("delta_totale", la["size"]))
                             self._riarma_scaletta_da_livello(sl_long_lvl, f"TP Long H1 -> Goldrush pronto @ {sl_long_lvl:.2f}", passo_r, sz_r, delta_r)
-                            invia_notifica("TP LONG H1 INCASSATO", f"Chiusi {la['size']} LONG @ {lvl_cl:.2f} (PnL: {pnl_cl:+.2f} €). Goldrush armato @ {sl_long_lvl:.2f}.", "trophy")
+                            self._notifica("TP LONG H1 INCASSATO", f"Chiusi {la['size']} LONG @ {lvl_cl:.2f} (PnL: {pnl_cl:+.2f} €). Goldrush armato @ {sl_long_lvl:.2f}.", "trophy")
                             self.stato["massimo_ora_in_corso"] = bid
                             self.stato["ora_corrente_h1"] = ora_attuale
                             self.salva_stato()
                             return
                         else:
-                            print_log("⚠️ Chiusura TP LONG H1 non confermata da IG, ritento al prossimo ciclo.")
+                            self._log("⚠️ Chiusura TP LONG H1 non confermata da IG, ritento al prossimo ciclo.")
                             return
                     else:
-                        print_log(f"⏰ [CHIUSURA H1 - FASE LONG] Close {bid:.2f} < Target +{tp_long_pips:.1f}p ({target_tp_long:.2f}). Mantengo LONG con SL @ {sl_long_lvl:.2f}.")
+                        self._log(f"⏰ [CHIUSURA H1 - FASE LONG] Close {bid:.2f} < Target +{tp_long_pips:.1f}p ({target_tp_long:.2f}). Mantengo LONG con SL @ {sl_long_lvl:.2f}.")
 
                 # CASO B: ABBIAMO SHORT APERTI -> Valuta Inversione Short->Long a fine H1 (< prezzo_short - 20 pip)
                 else:
@@ -763,7 +858,7 @@ class GoldrushEngine:
                         soglia_prezzo_inv = round(avg_entry_sh - soglia_inv, 2)
 
                         if bid <= soglia_prezzo_inv:
-                            print_log(f"⚡ [CHIUSURA H1 - INVERSIONE GOLDRUSH] Close {bid:.2f} <= {soglia_prezzo_inv:.2f} (Short medio {avg_entry_sh:.2f} - {soglia_inv:.1f}p). Monetizzo {tot_sz_sh} SHORT e giro LONG!")
+                            self._log(f"⚡ [CHIUSURA H1 - INVERSIONE GOLDRUSH] Close {bid:.2f} <= {soglia_prezzo_inv:.2f} (Short medio {avg_entry_sh:.2f} - {soglia_inv:.1f}p). Monetizzo {tot_sz_sh} SHORT e giro LONG!")
                             pnl_tot_inv = 0.0
                             tutti_chiusi = True
                             for sc in aperti_ora:
@@ -782,7 +877,7 @@ class GoldrushEngine:
                                     })
                                 else:
                                     tutti_chiusi = False
-                                    print_log(f"🚨 Chiusura SHORT {sc['numero']} non confermata durante inversione H1!")
+                                    self._log(f"🚨 Chiusura SHORT {sc['numero']} non confermata durante inversione H1!")
 
                             if not tutti_chiusi:
                                 self.salva_stato()
@@ -812,24 +907,24 @@ class GoldrushEngine:
                                 self.stato["massimo_ora_in_corso"] = bid
                                 self.stato["ora_corrente_h1"] = ora_attuale
                                 self.salva_stato()
-                                print_log(f"🟢 LONG INVERSIONE APERTO: +{tot_sz_sh} mini @ {lvl_lg:.2f} | SL tick-by-tick: {sl_long_px:.2f} (-{sl_long_pips:.1f}p) | Target TP H1: {tp_long_px:.2f} (+{tp_long_pips:.1f}p).")
-                                invia_notifica(
+                                self._log(f"🟢 LONG INVERSIONE APERTO: +{tot_sz_sh} mini @ {lvl_lg:.2f} | SL tick-by-tick: {sl_long_px:.2f} (-{sl_long_pips:.1f}p) | Target TP H1: {tp_long_px:.2f} (+{tp_long_pips:.1f}p).")
+                                self._notifica(
                                     "INVERSIONE H1 -> LONG",
                                     f"Monetizzati {tot_sz_sh} SHORT ({pnl_tot_inv:+.2f} €). Aperti +{tot_sz_sh} LONG @ {lvl_lg:.2f} [SL tick: {sl_long_px:.2f} | TP H1: {tp_long_px:.2f}].",
                                     "arrows_counterclockwise"
                                 )
                                 return
                             else:
-                                print_log("❌ ERRORE APERTURA LONG POST-INVERSIONE! Short monetizzati ma ordine LONG fallito.")
+                                self._log("❌ ERRORE APERTURA LONG POST-INVERSIONE! Short monetizzati ma ordine LONG fallito.")
                                 self.salva_stato()
                                 return
 
                         # Altrimenti non ha raggiunto -20p: allinea TS come Goldfinger
                         if self.stato.get("ts_manuale") is not None:
-                            print_log(f"⏰ CANDELA H1 CHIUSA: Max={max_chiuso:.2f}. TS Manuale attivo ({float(self.stato['ts_manuale']):.2f}).")
+                            self._log(f"⏰ CANDELA H1 CHIUSA: Max={max_chiuso:.2f}. TS Manuale attivo ({float(self.stato['ts_manuale']):.2f}).")
                         else:
                             ts_candela_chiusa = round(max_chiuso + 3.0, 2)
-                            print_log(f"⏰ CANDELA H1 CHIUSA: Max={max_chiuso:.2f}. Nuovo TS per {len(aperti_ora)} difese = {ts_candela_chiusa:.2f}")
+                            self._log(f"⏰ CANDELA H1 CHIUSA: Max={max_chiuso:.2f}. Nuovo TS per {len(aperti_ora)} difese = {ts_candela_chiusa:.2f}")
                             for s in aperti_ora:
                                 s["sl_price"] = ts_candela_chiusa
                                 s["stato"] = "PROTETTO_BE"
@@ -849,10 +944,10 @@ class GoldrushEngine:
             la = self.stato["long_attivo"]
             sl_long_px = float(la["sl_price"])
             if bid <= sl_long_px:
-                print_log(f"💥 SL LONG TOCCATO TICK-BY-TICK: Bid {bid:.2f} <= SL {sl_long_px:.2f}. Chiudo i {la['size']} LONG e attivo SHORT Goldrush @ {sl_long_px:.2f}!")
+                self._log(f"💥 SL LONG TOCCATO TICK-BY-TICK: Bid {bid:.2f} <= SL {sl_long_px:.2f}. Chiudo i {la['size']} LONG e attivo SHORT Goldrush @ {sl_long_px:.2f}!")
                 ok_cl, lvl_cl, pnl_cl = self.chiudi_long_mercato(la["deal_id"], la["size"])
                 if not ok_cl:
-                    print_log("⚠️ Chiusura SL LONG non ancora confermata da IG. Ritento al prossimo tick.")
+                    self._log("⚠️ Chiusura SL LONG non ancora confermata da IG. Ritento al prossimo tick.")
                     return
 
                 self.stato["pnl_sessione"] += pnl_cl
@@ -872,7 +967,7 @@ class GoldrushEngine:
                 sz_r = int(self.stato.get("size_scaglione", 5))
                 delta_r = int(self.stato.get("delta_totale", la["size"]))
                 self._riarma_scaletta_da_livello(sl_long_px, f"SL Long toccato @ {sl_long_px:.2f}", passo_r, sz_r, delta_r)
-                invia_notifica("SL LONG -> SHORT ATTIVATO", f"Chiusi {la['size']} LONG @ {lvl_cl:.2f} ({pnl_cl:+.2f} €). Attivazione SHORT Goldrush @ {sl_long_px:.2f}!", "rotating_light")
+                self._notifica("SL LONG -> SHORT ATTIVATO", f"Chiusi {la['size']} LONG @ {lvl_cl:.2f} ({pnl_cl:+.2f} €). Attivazione SHORT Goldrush @ {sl_long_px:.2f}!", "rotating_light")
 
                 # Ricarica scaglioni appena armati per consentire l'apertura immediata nel tick corrente!
                 scaglioni = self.stato.get("scaglioni", [])
@@ -901,7 +996,7 @@ class GoldrushEngine:
                     )
                     size_da_aprire = int(sc.get("size", 5))
                     if (contratti_in_essere + size_da_aprire) > delta_totale:
-                        print_log(f"🛑 BLOCCO DELTA: attivi ({contratti_in_essere}) + size ({size_da_aprire}) > Delta ({delta_totale}).")
+                        self._log(f"🛑 BLOCCO DELTA: attivi ({contratti_in_essere}) + size ({size_da_aprire}) > Delta ({delta_totale}).")
                         sc["stato"] = "NON_ESEGUITO"
                         self.salva_stato()
                         break
@@ -935,8 +1030,8 @@ class GoldrushEngine:
                             if ask and sc["sl_price"] <= ask:
                                 sc["sl_price"] = round(ask + passo, 2)
 
-                        print_log(f"⚡ Difesa {sc['numero']} SHORT aperta @ {lvl:.2f} [TS: {sc['sl_price']:.2f}].")
-                        invia_notifica("GOLDRUSH SHORT ESEGUITO", f"Difesa {sc['numero']} (-{sc['size']} mini) @ {lvl:.2f} [TS: {sc['sl_price']:.2f}]", "heavy_minus_sign")
+                        self._log(f"⚡ Difesa {sc['numero']} SHORT aperta @ {lvl:.2f} [TS: {sc['sl_price']:.2f}].")
+                        self._notifica("GOLDRUSH SHORT ESEGUITO", f"Difesa {sc['numero']} (-{sc['size']} mini) @ {lvl:.2f} [TS: {sc['sl_price']:.2f}]", "heavy_minus_sign")
                         self.salva_stato()
                     else:
                         sc["stato"] = "NON_ESEGUITO"
@@ -979,7 +1074,7 @@ class GoldrushEngine:
                     soglia_riarmo = round(bid - passo, 2)
                 sz = int(self.stato.get("size_scaglione", 5))
                 self._riarma_scaletta_da_livello(soglia_riarmo, f"TP Manuale ({tp_attivo:.2f}) - 5p", passo, sz, delta_totale)
-                invia_notifica("TP GOLDRUSH RAGGIUNTO", f"Incassati {pnl_tot_tp:+.2f} €. Riarmato @ {soglia_riarmo:.2f}.", "trophy")
+                self._notifica("TP GOLDRUSH RAGGIUNTO", f"Incassati {pnl_tot_tp:+.2f} €. Riarmato @ {soglia_riarmo:.2f}.", "trophy")
                 return
 
         # 7b. CHIUSURA TOTALE SHORT SU TRAILING STOP (RATCHET)
@@ -988,7 +1083,7 @@ class GoldrushEngine:
             if sl_list:
                 ts_attivo = min(sl_list)
                 if ask >= ts_attivo:
-                    print_log(f"💥 RIMBALZO (TS): Ask {ask:.2f} >= TS {ts_attivo:.2f}. Chiudo tutti gli SHORT!")
+                    self._log(f"💥 RIMBALZO (TS): Ask {ask:.2f} >= TS {ts_attivo:.2f}. Chiudo tutti gli SHORT!")
                     pnl_tot_rimbalzo = 0.0
                     tutti_chiusi = True
                     for sc in aperti:
@@ -1031,11 +1126,11 @@ class GoldrushEngine:
                         soglia_riarmo = round(bid - passo, 2)
 
                     self._riarma_scaletta_da_livello(soglia_riarmo, "TS Ratchet Seconda Ondata", passo, sz, delta_totale)
-                    invia_notifica("SECONDA ONDATA GOLDRUSH", f"Incassati {pnl_tot_rimbalzo:+.2f} €. Scala riarmata @ {soglia_riarmo:.2f}.", "shield")
+                    self._notifica("SECONDA ONDATA GOLDRUSH", f"Incassati {pnl_tot_rimbalzo:+.2f} €. Scala riarmata @ {soglia_riarmo:.2f}.", "shield")
                     return
 
     def avvia_loop(self):
-        print_log(f"🚀 Modulo Goldrush Engine avviato in ascolto permanente per {self.target_account_id}...")
+        self._log(f"🚀 Modulo Goldrush Engine avviato in ascolto permanente per {self.target_account_id}...")
         consecutive_errors = 0
         while True:
             try:
@@ -1045,12 +1140,12 @@ class GoldrushEngine:
                 has_long = bool(self.stato.get("long_attivo"))
                 time.sleep(0.5 if (self.stato.get("attivo") and (has_waiting or has_long)) else 1.5)
             except KeyboardInterrupt:
-                print_log("🛑 Goldrush Engine interrotto.")
+                self._log("🛑 Goldrush Engine interrotto.")
                 break
             except Exception as e:
                 consecutive_errors += 1
                 backoff = min(30, 5 * consecutive_errors)
-                print_log(f"⚠️ Errore nel ciclo Goldrush ({consecutive_errors}°): {e}. Attesa {backoff}s...")
+                self._log(f"⚠️ Errore nel ciclo Goldrush ({consecutive_errors}°): {e}. Attesa {backoff}s...")
                 time.sleep(backoff)
 
 
