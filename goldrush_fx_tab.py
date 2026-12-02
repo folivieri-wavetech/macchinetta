@@ -167,18 +167,16 @@ def renderizza_tab_goldrush_fx(
             unsafe_allow_html=True,
         )
 
-        # Auto-aggiorna direzione consigliata da KJ55 al cambio strumento/TF (lasciando libera scelta all'utente)
+        # Auto-aggiorna direzione consigliata da KJ55 al cambio strumento/TF
         combo_key = f"{strum_sel}_{tf_lbl_sel}"
         if st.session_state.get(f"grfx_last_combo_{conto}") != combo_key:
             st.session_state[f"grfx_last_combo_{conto}"] = combo_key
             st.session_state[f"grfx_dir_{conto}"] = dir_suggerita
-            if kj_s is not None:
-                st.session_state[f"grfx_trig_{conto}"] = round(float(kj_s), dec)
 
-        c_d1, c_d2, c_d3 = st.columns([1.2, 1.0, 1.3])
+        c_d1, c_d2 = st.columns(2)
         with c_d1:
             dir_sel = st.radio(
-                "3. Direzione (Decidi tu)",
+                "Direzione",
                 ["LONG", "SHORT"],
                 horizontal=True,
                 key=f"grfx_dir_{conto}",
@@ -186,7 +184,7 @@ def renderizza_tab_goldrush_fx(
             )
         with c_d2:
             size_sel = st.number_input(
-                "4. Size (Contratti)",
+                "Size (Contratti)",
                 min_value=1,
                 max_value=50,
                 value=1,
@@ -194,37 +192,8 @@ def renderizza_tab_goldrush_fx(
                 key=f"grfx_size_{conto}",
                 disabled=not is_operativo,
             )
-        with c_d3:
-            mod_ing = st.selectbox(
-                "5. Ingresso",
-                ["Subito a Mercato", "Su Livello Trigger"],
-                key=f"grfx_mod_{conto}",
-                disabled=not is_operativo,
-            )
 
-        trig_val = None
-        if mod_ing == "Su Livello Trigger":
-            def_trig = st.session_state.get(f"grfx_trig_{conto}")
-            if def_trig is None:
-                def_trig = round(float(kj_s if kj_s is not None else (mid_s or 1.0)), dec)
-            trig_val = st.number_input(
-                f"🎯 Livello Trigger Ingresso ({strum_sel})",
-                min_value=0.0,
-                max_value=100000.0,
-                value=float(def_trig),
-                step=float(mult * 5),
-                format=f"%.{dec}f",
-                key=f"grfx_trig_{conto}",
-                disabled=not is_operativo,
-            )
-            if mid_s is not None and trig_val:
-                if dir_sel == "LONG":
-                    modo_t = "Breakout sopra" if trig_val >= float(ask_s or mid_s) else "Pullback fino a"
-                else:
-                    modo_t = "Breakout sotto" if trig_val <= float(bid_s or mid_s) else "Pullback fino a"
-                st.caption(f"Trigger {dir_sel}: **{modo_t} {trig_val:.{dec}f}**")
-
-        st.markdown("<div style='color: #38bdf8; font-weight: 700; font-size: 0.84rem; margin: 8px 0 4px 0;'>⚙️ Parametri Standard Goldrush (X / Y / Z + Paracadute KJ55)</div>", unsafe_allow_html=True)
+        st.markdown("<div style='color: #38bdf8; font-weight: 700; font-size: 0.84rem; margin: 8px 0 4px 0;'>⚙️ Parametri Standard Goldrush</div>", unsafe_allow_html=True)
         p1, p2, p3, p4 = st.columns(4)
         with p1:
             x_pip = st.number_input("X Mov. (pip)", min_value=5.0, max_value=300.0, value=50.0, step=5.0, format="%.0f", key=f"grfx_x_{conto}", help="Guadagno minimo a chiusura H1/H4 per monetizzare e girare Flip")
@@ -249,23 +218,14 @@ def renderizza_tab_goldrush_fx(
             disabled=(not is_operativo or gia_attiva or not mid_s),
             help=help_viewer or ("Prezzo live non disponibile" if not mid_s else None),
         ):
-            mod_code = "A_MERCATO" if mod_ing == "Subito a Mercato" else "SU_TRIGGER"
-            trig_cond = None
-            if mod_code == "SU_TRIGGER" and trig_val is not None and mid_s is not None:
-                ref_px = float(ask_s or mid_s) if dir_sel == "LONG" else float(bid_s or mid_s)
-                if dir_sel == "LONG":
-                    trig_cond = "GE" if float(trig_val) >= ref_px else "LE"
-                else:
-                    trig_cond = "LE" if float(trig_val) <= ref_px else "GE"
-
             store["attive"][strum_sel] = {
                 "strumento": strum_sel,
                 "timeframe": tf_code_sel,
                 "direzione": dir_sel,
                 "size": int(size_sel),
-                "modalita_ingresso": mod_code,
-                "trigger_price": round(float(trig_val), dec) if trig_val is not None else None,
-                "trigger_condition": trig_cond,
+                "modalita_ingresso": "A_MERCATO",
+                "trigger_price": None,
+                "trigger_condition": None,
                 "x_movimento_pip": float(x_pip),
                 "z_ritorno_pip": float(z_pip),
                 "y_stop_pip": float(y_pip),
