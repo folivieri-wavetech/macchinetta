@@ -102,7 +102,7 @@ def trova_giornate(celle):
     return giornate
 
 
-def estrai_giornata(celle, r0):
+def estrai_giornata(celle, r0, fallback_zero=False):
     """Estrae i valori della tabella riepilogo per la Giornata che inizia alla riga r0."""
     r1, r2 = r0 + 1, r0 + 2
     g = lambda col, riga: celle.get(f"{col}{riga}")
@@ -116,6 +116,12 @@ def estrai_giornata(celle, r0):
         "TOT.": g("X", r2), "MD +": g("V", r1), "MD -": g("W", r1),
         "EV W": None, "EV L": None, "% EV": None,
     }
+    if fallback_zero:
+        for k in COLONNE:
+            if _vuota(extra[k]):
+                extra[k] = 0
+            if k not in ("EV W", "EV L", "% EV") and _vuota(copilota[k]):
+                copilota[k] = 0
     return {"data": g("AB", r0), "EXTRA": extra, "COPILOTA": copilota}
 
 
@@ -147,7 +153,7 @@ def _fmt(col, v):
 COLONNE = ["P", "W", "L", "% W", "TOT.", "MD +", "MD -", "EV W", "EV L", "% EV"]
 
 
-def calcola_totali(celle, giornate):
+def calcola_totali(celle, giornate, fallback_zero=False):
     """Somma tutte le Giornate. %W = W/P, %EV = EV W/EV L, MD+/MD- = medie pesate su W/L."""
     tot = {}
     for strat in ("EXTRA", "COPILOTA"):
@@ -155,7 +161,7 @@ def calcola_totali(celle, giornate):
         somma_plus = somma_minus = 0.0
         ha_ev = False
         for r0 in giornate:
-            d = estrai_giornata(celle, r0)[strat]
+            d = estrai_giornata(celle, r0, fallback_zero=fallback_zero)[strat]
             for k in acc:
                 n = _num(d[k])
                 if n is not None:
@@ -166,11 +172,11 @@ def calcola_totali(celle, giornate):
             somma_plus += (_num(d["MD +"]) or 0.0) * w
             somma_minus += (_num(d["MD -"]) or 0.0) * l
         res = dict(acc)
-        res["% W"] = acc["W"] / acc["P"] if acc["P"] else None
-        res["MD +"] = somma_plus / acc["W"] if acc["W"] else None
-        res["MD -"] = somma_minus / acc["L"] if acc["L"] else None
+        res["% W"] = acc["W"] / acc["P"] if acc["P"] else 0.0
+        res["MD +"] = somma_plus / acc["W"] if acc["W"] else 0.0
+        res["MD -"] = somma_minus / acc["L"] if acc["L"] else 0.0
         if ha_ev:
-            res["% EV"] = acc["EV W"] / acc["EV L"] if acc["EV L"] else None
+            res["% EV"] = acc["EV W"] / acc["EV L"] if acc["EV L"] else 0.0
         else:
             res["EV W"] = res["EV L"] = res["% EV"] = None
         tot[strat] = res
@@ -271,35 +277,45 @@ def renderizza_xtrader():
         return
 
     giornate = trova_giornate(celle)
+    fallback_zero = False
     if not giornate:
-        st.warning("Nessuna Giornata valida trovata.")
-        return
+        giornate = [PRIMA_RIGA]
+        fallback_zero = True
 
-    totali = calcola_totali(celle, giornate)
-    ultima = estrai_giornata(celle, giornate[-1])
-    prima = estrai_giornata(celle, giornate[0])
+    totali = calcola_totali(celle, giornate, fallback_zero=fallback_zero)
+    ultima = estrai_giornata(celle, giornate[-1], fallback_zero=fallback_zero)
 
     def _badge(v):
         c = "#22c55e" if v > 0 else ("#ef4444" if v < 0 else "#ccc")
         return f"<b style='color:{c}; margin-left:18px;'>Totale: {_fmt('TOT.', v)}</b>"
 
-    raw_g = [estrai_giornata(celle, r0)["data"] for r0 in giornate]
+    raw_g = [estrai_giornata(celle, r0, fallback_zero=fallback_zero)["data"] for r0 in giornate]
     date_g = date_giornate(raw_g)
 
     def _lbl(i):
         if date_g[i] is None:
-            return str(raw_g[i] or "").strip()
+            s = "" if _vuota(raw_g[i]) else str(raw_g[i]).strip()
+            return "" if s in ("0", "0.0") else s
         return etichetta_periodo(date_g[i], date_g[i + 1] if i + 1 < len(date_g) else None)
 
     def _giorno(i):
-        return _fmt_giorno(date_g[i]) if date_g[i] else str(raw_g[i] or "").strip()
+        if date_g[i]:
+            return _fmt_giorno(date_g[i])
+        s = "" if _vuota(raw_g[i]) else str(raw_g[i]).strip()
+        return "" if s in ("0", "0.0") else s
 
     tot_all = (_num(totali["EXTRA"]["TOT."]) or 0.0) + (_num(totali["COPILOTA"]["TOT."]) or 0.0)
+    g0, g1 = _giorno(0), _giorno(-1)
+    if g0 and g1:
+        sub_tot = f"{len(giornate)} giornate: da {g0} a {g1}"
+    else:
+        sub_tot = f"{len(giornate)} giornata" if len(giornate) == 1 else f"{len(giornate)} giornate"
     html = _CSS
-    html += _tabella_html("🚀 XTRADER TOTALI",
-                          f"{len(giornate)} giornate: da {_giorno(0)} a {_giorno(-1)}{_badge(tot_all)}", totali)
+    html += _tabella_html("🚀 XTRADER TOTALI", f"{sub_tot}{_badge(tot_all)}", totali)
     tot_giorno = (_num(ultima["EXTRA"]["TOT."]) or 0.0) + (_num(ultima["COPILOTA"]["TOT."]) or 0.0)
-    html += _tabella_html("🚀 XTRADER", f"Giornata in corso: {_lbl(len(giornate) - 1)}{_badge(tot_giorno)}",
+    lbl_cur = _lbl(len(giornate) - 1)
+    sub_cur = f"Giornata in corso: {lbl_cur}" if lbl_cur else "Giornata in corso"
+    html += _tabella_html("🚀 XTRADER", f"{sub_cur}{_badge(tot_giorno)}",
                           ultima, "xt-small xt-oggi")
 
     if len(giornate) > 1:
