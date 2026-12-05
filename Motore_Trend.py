@@ -2404,6 +2404,10 @@ def esegui_ciclo_ombra(prezzi_live, candele_appena_chiuse):
         min_body = int(camp.get("min_body", 10) or 10)
         direzione = camp.get("direzione", "LONG")
 
+        camp_mod_ts = camp.get("modified_ts")
+        if oid in OMBRA_ENGINES and OMBRA_ENGINES[oid].config.get("_ombra_mod_ts") != camp_mod_ts:
+            OMBRA_ENGINES.pop(oid, None)
+
         if oid not in OMBRA_ENGINES:
             cfg = {
                 "nome": nome,
@@ -2418,7 +2422,8 @@ def esegui_ciclo_ombra(prezzi_live, candele_appena_chiuse):
                 "max_kj_distance": 30.0,
                 "max_entry_delay": 5,
                 "auto_restart": False,
-                "tp_kj_distance_h1": CONFIG_STRUMENTI[nome].get("tp_kj_distance_h1", 100)
+                "tp_kj_distance_h1": CONFIG_STRUMENTI[nome].get("tp_kj_distance_h1", 100),
+                "_ombra_mod_ts": camp_mod_ts,
             }
             OMBRA_ENGINES[oid] = CoreEngine(cfg)
         else:

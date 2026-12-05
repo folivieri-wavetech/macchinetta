@@ -190,7 +190,8 @@ def calcola_margine_ombra(campagna: dict, config_strumenti: dict) -> float:
         return 0.0
 
 
-def crea_operazione_ombra(
+def _costruisci_campagna_ombra(
+    oid: str,
     conto: str,
     nome: str,
     timeframe: str,
@@ -200,10 +201,9 @@ def crea_operazione_ombra(
     data_inizio_str: str,
     size_max: float = 10.0,
     scala: int = 2,
-    min_body: int = 10
-) -> str:
-    """Crea e registra una nuova operazione Core Ombra sul conto demo."""
-    oid = f"OMBRA_{uuid.uuid4().hex[:8].upper()}"
+    min_body: int = 10,
+    evento_log: str = "Avvio Ombra Core",
+) -> dict:
     now_ts = time.time()
     ora_str = now_it().strftime("%d/%m %H:%M:%S")
     dir_clean = str(direzione).upper().strip()
@@ -214,7 +214,7 @@ def crea_operazione_ombra(
 
     tk_init, kj_init = calcola_tk_kj_locali_ombra(conto, nome, timeframe)
 
-    campagna = {
+    return {
         "id": oid,
         "nome": nome,
         "timeframe": timeframe,
@@ -226,6 +226,7 @@ def crea_operazione_ombra(
         "entry_price": entry_clean,
         "data_inizio": str(data_inizio_str),
         "created_ts": now_ts,
+        "modified_ts": now_ts,
         "posizioni_core": [
             {
                 "entry": entry_clean,
@@ -248,14 +249,78 @@ def crea_operazione_ombra(
         "current_kj": kj_init,
         "last_candle_time": "",
         "storico": [
-            f"[{ora_str}] 👤 Avvio Ombra Core {dir_clean} ({sz_clean:g}) @ {entry_clean} (Rif. Data: {data_inizio_str})"
+            f"[{ora_str}] 👤 {evento_log} {dir_clean} ({sz_clean:g}) @ {entry_clean} (Rif. Data: {data_inizio_str})"
         ]
     }
 
+
+def crea_operazione_ombra(
+    conto: str,
+    nome: str,
+    timeframe: str,
+    direzione: str,
+    size: float,
+    entry_price: float,
+    data_inizio_str: str,
+    size_max: float = 10.0,
+    scala: int = 2,
+    min_body: int = 10
+) -> str:
+    """Crea e registra una nuova operazione Core Ombra sul conto demo."""
+    oid = f"OMBRA_{uuid.uuid4().hex[:8].upper()}"
+    campagna = _costruisci_campagna_ombra(
+        oid=oid,
+        conto=conto,
+        nome=nome,
+        timeframe=timeframe,
+        direzione=direzione,
+        size=size,
+        entry_price=entry_price,
+        data_inizio_str=data_inizio_str,
+        size_max=size_max,
+        scala=scala,
+        min_body=min_body,
+        evento_log="Avvio Ombra Core",
+    )
     data = carica_ombra(conto)
     data["attive"][oid] = campagna
     salva_ombra(conto, data)
     return oid
+
+
+def aggiorna_operazione_ombra(
+    conto: str,
+    oid: str,
+    nome: str,
+    timeframe: str,
+    direzione: str,
+    size: float,
+    entry_price: float,
+    data_inizio_str: str,
+    size_max: float = 10.0,
+    scala: int = 2,
+    min_body: int = 10,
+) -> bool:
+    """Aggiorna una campagna Ombra attiva ricostruendone lo stato iniziale dai nuovi parametri."""
+    data = carica_ombra(conto)
+    if oid not in data.get("attive", {}):
+        return False
+    campagna = _costruisci_campagna_ombra(
+        oid=oid,
+        conto=conto,
+        nome=nome,
+        timeframe=timeframe,
+        direzione=direzione,
+        size=size,
+        entry_price=entry_price,
+        data_inizio_str=data_inizio_str,
+        size_max=size_max,
+        scala=scala,
+        min_body=min_body,
+        evento_log="Modifica Ombra Core (Ricalcolo Iniziale)",
+    )
+    data["attive"][oid] = campagna
+    return salva_ombra(conto, data)
 
 
 def chiudi_ombra_su_storico(

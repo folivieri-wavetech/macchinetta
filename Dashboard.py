@@ -5216,6 +5216,7 @@ else:
                     carica_ombra,
                     salva_ombra,
                     crea_operazione_ombra,
+                    aggiorna_operazione_ombra,
                     chiudi_ombra_su_storico,
                     azzera_database_ombra,
                     elimina_storico_ombra,
@@ -5241,363 +5242,487 @@ else:
                 attive = ombra_data.get("attive", {})
                 chiuse = ombra_data.get("chiuse", [])
 
-                # Calcolo KPI complessivi Ombra (solo interni alla scheda)
-                tot_margine_ombra = 0.0
-                tot_pnl_live_ombra = 0.0
-                dettagli_attive = {}
+                sub_om_ins, sub_om_mod = st.tabs(["➕ Inserimento", "✏️ Modifica"])
 
-                for oid, camp in attive.items():
-                    nome = camp.get("nome", "")
-                    live_px = prezzi_live.get(nome)
-                    ref_px = float(live_px) if live_px is not None else float(camp.get("entry_price", 0) or 0)
-                    direz = camp.get("direzione", "LONG")
-                    sz_core = float(camp.get("size", 0) or 0)
-                    entry_core = float(camp.get("entry_price", 0) or 0)
-
-                    pnl_core_eur = calcola_pnl_eur_ombra(
-                        nome, direz, entry_core, ref_px, sz_core,
-                        prezzi_live, CONFIG_STRUMENTI, get_eur_rate
-                    )
-
-                    pnl_inc_float = 0.0
-                    incr_rows = []
-                    for inc in camp.get("posizioni_incr", []):
-                        inc_entry = float(inc.get("entry", 0) or 0)
-                        inc_sz = float(inc.get("size", 0) or 0)
-                        inc_dir = inc.get("direction", direz)
-                        inc_pnl = calcola_pnl_eur_ombra(
-                            nome, inc_dir, inc_entry, ref_px, inc_sz,
-                            prezzi_live, CONFIG_STRUMENTI, get_eur_rate
-                        )
-                        pnl_inc_float += inc_pnl
-                        incr_rows.append({**inc, "pnl_eur": inc_pnl})
-
-                    pnl_inc_real = float(camp.get("pnl_realizzato_inc_eur", 0) or 0)
-                    pnl_tot_camp = round(pnl_core_eur + pnl_inc_float, 2)
-                    marg_camp = calcola_margine_ombra(camp, CONFIG_STRUMENTI)
-
-                    tot_margine_ombra += marg_camp
-                    tot_pnl_live_ombra += pnl_tot_camp
-
-                    dettagli_attive[oid] = {
-                        "live_px": live_px,
-                        "ref_px": ref_px,
-                        "pnl_core_eur": round(pnl_core_eur, 2),
-                        "pnl_inc_float_eur": round(pnl_inc_float, 2),
-                        "pnl_inc_real_eur": round(pnl_inc_real, 2),
-                        "pnl_tot_eur": pnl_tot_camp,
-                        "margine_eur": round(marg_camp, 2),
-                        "incr_rows": incr_rows,
-                    }
-
-                tot_pnl_storico_chiuse = sum(float(c.get("pnl_totale_eur", 0) or 0) for c in chiuse)
-                tot_pnl_inc_realizzate_attive = sum(float(det.get("pnl_inc_real_eur", 0) or 0) for det in dettagli_attive.values())
-                tot_pnl_cumulato = round(tot_pnl_storico_chiuse + tot_pnl_inc_realizzate_attive, 2)
-
-                col_kpi_live = "#00E676" if tot_pnl_live_ombra > 0 else ("#FA8072" if tot_pnl_live_ombra < 0 else "#9CA3AF")
-                col_kpi_cumulato = "#00E676" if tot_pnl_cumulato > 0 else ("#FA8072" if tot_pnl_cumulato < 0 else "#9CA3AF")
-
-                k1, k2, k3, k4 = st.columns(4)
-                with k1:
-                    st.markdown(
-                        f"<div style='text-align:center;'>"
-                        f"<div style='font-size:0.85rem; color:#9CA3AF; margin-bottom:4px;'>👤 Campagne Ombra Attive</div>"
-                        f"<div style='font-size:1.75rem; font-weight:600; color:#fff;'>{len(attive)}</div>"
-                        f"</div>",
-                        unsafe_allow_html=True,
-                    )
-                    with st.popover("🗑️ Azzera Database", use_container_width=True):
-                        st.markdown("<div style='font-size:0.85rem; margin-bottom:8px;'>⚠️ Vuoi azzerare <b>tutto</b> il database Ombra (campagne attive, incrementi e storico)?</div>", unsafe_allow_html=True)
-                        if st.button("Conferma Reset Totale", key=f"btn_reset_all_ombra_{conto_selezionato}", type="primary", use_container_width=True):
-                            azzera_database_ombra(conto_selezionato)
-                            st.rerun()
-                with k2:
-                    st.markdown(
-                        f"<div>"
-                        f"<div style='font-size:0.85rem; color:#9CA3AF; margin-bottom:4px;'>🏦 Margine Ombra Utilizzato</div>"
-                        f"<div style='font-size:1.75rem; font-weight:600; color:#FFD700;'>{formatta_eur(tot_margine_ombra)} €</div>"
-                        f"</div>",
-                        unsafe_allow_html=True,
-                    )
-                with k3:
-                    st.markdown(
-                        f"<div>"
-                        f"<div style='font-size:0.85rem; color:#9CA3AF; margin-bottom:4px;'>💹 P/L Ombra Live</div>"
-                        f"<div style='font-size:1.75rem; font-weight:600; color:{col_kpi_live};'>{'+' if tot_pnl_live_ombra > 0 else ''}{formatta_eur(tot_pnl_live_ombra)} €</div>"
-                        f"</div>",
-                        unsafe_allow_html=True,
-                    )
-                with k4:
-                    st.markdown(
-                        f"<div>"
-                        f"<div style='font-size:0.85rem; color:#9CA3AF; margin-bottom:4px;'>📜 P/L Cumulato</div>"
-                        f"<div style='font-size:1.75rem; font-weight:600; color:{col_kpi_cumulato};'>{'+' if tot_pnl_cumulato > 0 else ''}{formatta_eur(tot_pnl_cumulato)} €</div>"
-                        f"</div>",
-                        unsafe_allow_html=True,
-                    )
-
-                st.markdown("---")
-
-                # Modulo inserimento nuova operazione Core Ombra
-                with st.expander("➕ Inserisci Nuova Posizione Core Ombra", expanded=(len(attive) == 0)):
-                    strumenti_disp = list(CONFIG_STRUMENTI.keys())
-                    tf_mappa = {"H1": "HOUR", "H4": "HOUR_4", "Daily": "DAY"}
-
-                    c_f1, c_f2, c_f3 = st.columns(3)
-                    with c_f1:
-                        sel_strum = st.selectbox("Strumento", strumenti_disp, key=f"om_strum_{conto_selezionato}")
-                    with c_f2:
-                        sel_tf_lbl = st.selectbox("Timeframe", ["H1", "H4", "Daily"], key=f"om_tf_{conto_selezionato}")
-                    with c_f3:
-                        sel_dir = st.selectbox("Direzione", ["LONG", "SHORT"], key=f"om_dir_{conto_selezionato}")
-
-                    c_f4, c_f5, c_f6 = st.columns(3)
-                    with c_f4:
-                        val_size = st.number_input("Size Core", min_value=0.1, max_value=50.0, value=4.0, step=0.5, format="%.2f", key=f"om_size_{conto_selezionato}")
-                    with c_f5:
-                        val_prezzo_str = st.text_input("Prezzo Ingresso Core", value="", placeholder="Es. 1.0850 oppure 2650.5", key=f"om_px_{conto_selezionato}")
-                    with c_f6:
-                        d_col1, d_col2 = st.columns([1.4, 1.0])
-                        with d_col1:
-                            val_data = st.date_input("Data Inizio", value=now_it().date(), format="DD/MM/YYYY", key=f"om_data_{conto_selezionato}")
-                        with d_col2:
-                            val_ora = st.text_input("Ora (rif.)", value="09:00", key=f"om_ora_{conto_selezionato}")
-
-                    c_f7, c_f8, c_f9 = st.columns([1, 1, 2])
-                    with c_f7:
-                        val_size_max = st.number_input("Size Max Trend", min_value=1.0, max_value=100.0, value=10.0, step=1.0, format="%.1f", key=f"om_smax_{conto_selezionato}")
-                    with c_f8:
-                        val_scala = st.number_input("Scala Incr.", min_value=1, max_value=10, value=2, step=1, key=f"om_scala_{conto_selezionato}")
-                    with c_f9:
-                        st.markdown("<div style='height: 26px;'></div>", unsafe_allow_html=True)
-                        btn_avvia_ombra = st.button(
-                            "👤 Avvia Operazione Ombra",
-                            type="primary",
-                            use_container_width=True,
-                            disabled=(not is_operativo),
-                            key=f"om_btn_avvia_{conto_selezionato}",
-                        )
-
-                    if btn_avvia_ombra:
-                        px_clean = str(val_prezzo_str or "").replace(",", ".").strip()
-                        try:
-                            px_num = float(px_clean)
-                        except ValueError:
-                            px_num = 0.0
-
-                        if px_num <= 0:
-                            st.error("Inserisci un Prezzo Ingresso Core numerico valido (> 0).")
-                        else:
-                            data_rif = f"{val_data.strftime('%Y-%m-%d')} {str(val_ora or '').strip()}".strip()
-                            crea_operazione_ombra(
-                                conto=conto_selezionato,
-                                nome=sel_strum,
-                                timeframe=tf_mappa[sel_tf_lbl],
-                                direzione=sel_dir,
-                                size=float(val_size),
-                                entry_price=px_num,
-                                data_inizio_str=data_rif,
-                                size_max=float(val_size_max),
-                                scala=int(val_scala),
-                                min_body=10,
-                            )
-                            st.success(f"Operazione Ombra {sel_strum} ({sel_tf_lbl}) {sel_dir} @ {px_num} avviata su {conto_selezionato}.")
-                            st.rerun()
-
-                # Tabella riassuntiva compatta per righe e colonne delle Campagne Ombra Attive
-                if not attive:
-                    st.info("Nessuna operazione Ombra attiva al momento su questo conto Demo.")
-                else:
-                    st.markdown("<div style='margin-top: 8px;'></div>", unsafe_allow_html=True)
-                    ch1, ch2, ch3, ch4, ch5, ch6, ch7, ch8 = st.columns(
-                        [1.8, 1.2, 1.2, 1.2, 1.2, 1.7, 1.5, 1.2], vertical_alignment="center"
-                    )
-                    with ch1: st.markdown("<b style='color:#888; font-size:0.76rem;'>STRUMENTO / TF</b>", unsafe_allow_html=True)
-                    with ch2: st.markdown("<b style='color:#888; font-size:0.76rem;'>DATA / ORA</b>", unsafe_allow_html=True)
-                    with ch3: st.markdown("<b style='color:#888; font-size:0.76rem;'>DIR / SIZE</b>", unsafe_allow_html=True)
-                    with ch4: st.markdown("<b style='color:#888; font-size:0.76rem;'>APERTURA</b>", unsafe_allow_html=True)
-                    with ch5: st.markdown("<b style='color:#888; font-size:0.76rem;'>ULTIMO</b>", unsafe_allow_html=True)
-                    with ch6: st.markdown("<b style='color:#888; font-size:0.76rem;'>KJ55 / TK21</b>", unsafe_allow_html=True)
-                    with ch7: st.markdown("<b style='color:#888; font-size:0.76rem;'>P/L TOTALE</b>", unsafe_allow_html=True)
-                    with ch8: st.markdown("<b style='color:#888; font-size:0.76rem; text-align:center;'>AZIONI</b>", unsafe_allow_html=True)
-                    st.markdown("<hr style='margin-top:3px; margin-bottom:8px; border-top:1px solid rgba(255,255,255,0.12);'>", unsafe_allow_html=True)
+                with sub_om_ins:
+                    # Calcolo KPI complessivi Ombra (solo interni alla scheda)
+                    tot_margine_ombra = 0.0
+                    tot_pnl_live_ombra = 0.0
+                    dettagli_attive = {}
 
                     for oid, camp in attive.items():
                         nome = camp.get("nome", "")
-                        tf_val = camp.get("timeframe", "HOUR")
-                        tf_lbl = "H1" if tf_val == "HOUR" else ("H4" if tf_val == "HOUR_4" else "D1")
+                        live_px = prezzi_live.get(nome)
+                        ref_px = float(live_px) if live_px is not None else float(camp.get("entry_price", 0) or 0)
                         direz = camp.get("direzione", "LONG")
-                        dec = CONFIG_STRUMENTI.get(nome, {}).get("decimali", 2)
-                        entry_core = float(camp.get("entry_price", 0) or 0)
                         sz_core = float(camp.get("size", 0) or 0)
-                        data_in = str(camp.get("data_inizio", "-") or "-").strip()
-                        parti_dt = data_in.split()
-                        data_riga1 = parti_dt[0] if parti_dt else "-"
-                        if len(data_riga1) == 10 and data_riga1[4] == "-" and data_riga1[7] == "-":
-                            data_riga1 = f"{data_riga1[8:10]}/{data_riga1[5:7]}/{data_riga1[0:4]}"
-                        ora_riga2 = " ".join(parti_dt[1:]) if len(parti_dt) > 1 else ""
-                        if ora_riga2 and ":" not in ora_riga2 and ora_riga2.isdigit():
-                            ora_riga2 = f"{int(ora_riga2):02d}:00"
+                        entry_core = float(camp.get("entry_price", 0) or 0)
 
-                        det = dettagli_attive[oid]
-                        live_px = det["live_px"]
-                        pnl_core = det["pnl_core_eur"]
-                        pnl_inc_fl = det["pnl_inc_float_eur"]
-                        pnl_inc_rl = det["pnl_inc_real_eur"]
-                        pnl_inc_tot = round(pnl_inc_fl + pnl_inc_rl, 2)
-                        pnl_tot = det["pnl_tot_eur"]
-                        marg_c = det["margine_eur"]
-                        incr_rows = det["incr_rows"]
+                        pnl_core_eur = calcola_pnl_eur_ombra(
+                            nome, direz, entry_core, ref_px, sz_core,
+                            prezzi_live, CONFIG_STRUMENTI, get_eur_rate
+                        )
 
-                        inc_sizes = [f"{float(r.get('size', 0)):g}" for r in incr_rows if float(r.get("size", 0) or 0) > 0]
-                        size_expr = "+".join([f"{sz_core:g}"] + inc_sizes)
-
-                        tk_v = camp.get("current_tk")
-                        kj_v = camp.get("current_kj")
-                        if tk_v is None or kj_v is None:
-                            tk_loc, kj_loc = calcola_tk_kj_locali_ombra(conto_selezionato, nome, tf_val)
-                            if tk_loc is not None and kj_loc is not None:
-                                tk_v, kj_v = tk_loc, kj_loc
-                                camp["current_tk"] = tk_v
-                                camp["current_kj"] = kj_v
-                                salva_ombra(conto_selezionato, ombra_data)
-
-                        tk_str = f"{float(tk_v):.{dec}f}" if tk_v is not None else "N/D"
-                        kj_str = f"{float(kj_v):.{dec}f}" if kj_v is not None else "N/D"
-                        live_str = f"{float(live_px):.{dec}f}" if live_px is not None else "N/D"
-
-                        dir_col = "#4ade80" if direz == "LONG" else "#FA8072"
-                        dir_tag = "🟢 LONG" if direz == "LONG" else "🔴 SHORT"
-                        entry_col = "#4ade80" if direz == "LONG" else "#FA8072"
-                        tot_col = "#4ade80" if pnl_tot > 0 else ("#ff6b6b" if pnl_tot < 0 else "#aaa")
-                        ora_lbl = f"Ore: {ora_riga2}" if ora_riga2 else "Ore: —"
-
-                        core_ref_o = camp.get("core_ref_line", "KJ")
-                        lbl_sig_core = "TK" if core_ref_o == "TK" else "KJ"
-                        sig_badge = ""
-                        if camp.get("signal_candle_active") and camp.get("signal_stop_price") is not None:
-                            sig_badge = f"<div style='font-size:0.70rem; color:#FBBF24;'>🔔 Stop {lbl_sig_core}: {float(camp['signal_stop_price']):.{dec}f}</div>"
-                        elif camp.get("signal_candle_tk_active") and camp.get("signal_stop_price_tk") is not None:
-                            sig_badge = f"<div style='font-size:0.70rem; color:#FBBF24;'>🔔 Stop TK Incr: {float(camp['signal_stop_price_tk']):.{dec}f}</div>"
-
-                        sub_pnl_html = ""
-                        if incr_rows:
-                            c_sub_col = "#00E676" if pnl_core > 0 else ("#FA8072" if pnl_core < 0 else "#9CA3AF")
-                            i_sub_col = "#00E676" if pnl_inc_fl > 0 else ("#FA8072" if pnl_inc_fl < 0 else "#9CA3AF")
-                            sub_pnl_html = (
-                                f"<div style='font-size:0.72rem; color:#9CA3AF; font-weight:normal;'>"
-                                f"Core: <span style='color:{c_sub_col}; font-weight:normal;'>{'+' if pnl_core > 0 else ''}{formatta_eur(pnl_core)} €</span> | "
-                                f"Incr: <span style='color:{i_sub_col}; font-weight:normal;'>{'+' if pnl_inc_fl > 0 else ''}{formatta_eur(pnl_inc_fl)} €</span></div>"
+                        pnl_inc_float = 0.0
+                        incr_rows = []
+                        for inc in camp.get("posizioni_incr", []):
+                            inc_entry = float(inc.get("entry", 0) or 0)
+                            inc_sz = float(inc.get("size", 0) or 0)
+                            inc_dir = inc.get("direction", direz)
+                            inc_pnl = calcola_pnl_eur_ombra(
+                                nome, inc_dir, inc_entry, ref_px, inc_sz,
+                                prezzi_live, CONFIG_STRUMENTI, get_eur_rate
                             )
+                            pnl_inc_float += inc_pnl
+                            incr_rows.append({**inc, "pnl_eur": inc_pnl})
 
-                        with st.container(border=True):
-                            rc1, rc2, rc3, rc4, rc5, rc6, rc7, rc8 = st.columns(
-                                [1.8, 1.2, 1.2, 1.2, 1.2, 1.7, 1.5, 1.2], vertical_alignment="center"
-                            )
-                            with rc1:
-                                st.markdown(
-                                    f"<div style='font-size:0.95rem; font-weight:bold; color:#FFD700;'>{nome} <span style='color:#C084FC; font-size:0.80rem;'>[{tf_lbl}]</span></div>",
-                                    unsafe_allow_html=True,
-                                )
-                            with rc2:
-                                st.markdown(
-                                    f"<div style='font-size:0.84rem; color:#ddd; font-weight:600;'>{data_riga1}</div>"
-                                    f"<div style='font-size:0.78rem; color:#9CA3AF;'>{ora_lbl}</div>",
-                                    unsafe_allow_html=True,
-                                )
-                            with rc3:
-                                st.markdown(
-                                    f"<div style='color:{dir_col}; font-size:0.82rem; font-weight:bold;'>{dir_tag}</div>"
-                                    f"<div style='font-size:0.84rem; color:#eee; font-weight:600;'>Size = {size_expr}</div>",
-                                    unsafe_allow_html=True,
-                                )
-                            with rc4:
-                                st.markdown(
-                                    f"<div style='font-family:monospace; font-size:0.95rem; color:{entry_col}; font-weight:bold;'>{entry_core:.{dec}f}</div>",
-                                    unsafe_allow_html=True,
-                                )
-                            with rc5:
-                                st.markdown(
-                                    f"<div style='font-family:monospace; font-size:0.98rem; color:#9CA3AF; font-weight:bold;'>{live_str}</div>",
-                                    unsafe_allow_html=True,
-                                )
-                            with rc6:
-                                st.markdown(
-                                    f"<div style='font-family:monospace; font-size:0.78rem; color:#00E676; text-decoration:underline; font-weight:normal;'>MG: {formatta_eur(marg_c)} €</div>"
-                                    f"<div style='font-family:monospace; font-size:0.84rem; color:#FFD700; font-weight:bold;'>KJ: {kj_str}</div>"
-                                    f"<div style='font-family:monospace; font-size:0.84rem; color:#00BFFF; font-weight:bold;'>TK: {tk_str}</div>"
-                                    f"{sig_badge}",
-                                    unsafe_allow_html=True,
-                                )
-                            with rc7:
-                                st.markdown(
-                                    f"<div style='font-size:1.05rem; font-weight:bold; color:{tot_col};'>{'+' if pnl_tot > 0 else ''}{formatta_eur(pnl_tot)} €</div>"
-                                    f"{sub_pnl_html}",
-                                    unsafe_allow_html=True,
-                                )
-                            with rc8:
-                                b_det, b_cls = st.columns(2)
-                                with b_det:
-                                    with st.popover("📋", use_container_width=True):
-                                        st.markdown(f"**{nome} [{tf_lbl}] • {oid}**")
-                                        if incr_rows:
-                                            st.markdown(f"**Incrementi Aperti ({len(incr_rows)}):**")
-                                            for r in incr_rows:
-                                                be_s = "BE ✅" if r.get("be_active") else ""
-                                                sl_s = f"SL {float(r['sl_price']):.{dec}f}" if r.get("sl_price") is not None else ""
-                                                st.caption(
-                                                    f"• {r.get('size', 0):g}c @ {float(r.get('entry', 0)):.{dec}f} | "
-                                                    f"{'+' if r['pnl_eur'] > 0 else ''}{formatta_eur(r['pnl_eur'])} € {be_s} {sl_s}"
-                                                )
-                                        st.markdown("**Ultimi Eventi:**")
-                                        for r_log in reversed(camp.get("storico", [])[-10:]):
-                                            st.text(r_log)
-                                with b_cls:
-                                    if is_operativo:
-                                        with st.popover("❌", use_container_width=True):
-                                            st.markdown(f"Chiudere Ombra **{nome}** ({sz_core:g}c)?")
-                                            if st.button("Conferma", key=f"om_close_{conto_selezionato}_{oid}", type="primary", use_container_width=True):
-                                                chiudi_ombra_su_storico(
-                                                    conto=conto_selezionato,
-                                                    oid=oid,
-                                                    close_price=det["ref_px"],
-                                                    motivo="Chiusura Manuale Ombra",
-                                                    prezzi_live=prezzi_live,
-                                                    config_strumenti=CONFIG_STRUMENTI,
-                                                    get_eur_rate_fn=get_eur_rate,
-                                                )
-                                                st.rerun()
-                                    else:
-                                        st.button("❌", key=f"om_dis_{conto_selezionato}_{oid}", disabled=True, use_container_width=True)
+                        pnl_inc_real = float(camp.get("pnl_realizzato_inc_eur", 0) or 0)
+                        pnl_tot_camp = round(pnl_core_eur + pnl_inc_float, 2)
+                        marg_camp = calcola_margine_ombra(camp, CONFIG_STRUMENTI)
 
-                # Storico Ombra Chiuse
-                if chiuse:
+                        tot_margine_ombra += marg_camp
+                        tot_pnl_live_ombra += pnl_tot_camp
+
+                        dettagli_attive[oid] = {
+                            "live_px": live_px,
+                            "ref_px": ref_px,
+                            "pnl_core_eur": round(pnl_core_eur, 2),
+                            "pnl_inc_float_eur": round(pnl_inc_float, 2),
+                            "pnl_inc_real_eur": round(pnl_inc_real, 2),
+                            "pnl_tot_eur": pnl_tot_camp,
+                            "margine_eur": round(marg_camp, 2),
+                            "incr_rows": incr_rows,
+                        }
+
+                    tot_pnl_storico_chiuse = sum(float(c.get("pnl_totale_eur", 0) or 0) for c in chiuse)
+                    tot_pnl_inc_realizzate_attive = sum(float(det.get("pnl_inc_real_eur", 0) or 0) for det in dettagli_attive.values())
+                    tot_pnl_cumulato = round(tot_pnl_storico_chiuse + tot_pnl_inc_realizzate_attive, 2)
+
+                    col_kpi_live = "#00E676" if tot_pnl_live_ombra > 0 else ("#FA8072" if tot_pnl_live_ombra < 0 else "#9CA3AF")
+                    col_kpi_cumulato = "#00E676" if tot_pnl_cumulato > 0 else ("#FA8072" if tot_pnl_cumulato < 0 else "#9CA3AF")
+
+                    k1, k2, k3, k4 = st.columns(4)
+                    with k1:
+                        st.markdown(
+                            f"<div style='text-align:center;'>"
+                            f"<div style='font-size:0.85rem; color:#9CA3AF; margin-bottom:4px;'>👤 Campagne Ombra Attive</div>"
+                            f"<div style='font-size:1.75rem; font-weight:600; color:#fff;'>{len(attive)}</div>"
+                            f"</div>",
+                            unsafe_allow_html=True,
+                        )
+                        with st.popover("🗑️ Azzera Database", use_container_width=True):
+                            st.markdown("<div style='font-size:0.85rem; margin-bottom:8px;'>⚠️ Vuoi azzerare <b>tutto</b> il database Ombra (campagne attive, incrementi e storico)?</div>", unsafe_allow_html=True)
+                            if st.button("Conferma Reset Totale", key=f"btn_reset_all_ombra_{conto_selezionato}", type="primary", use_container_width=True):
+                                azzera_database_ombra(conto_selezionato)
+                                st.rerun()
+                    with k2:
+                        st.markdown(
+                            f"<div>"
+                            f"<div style='font-size:0.85rem; color:#9CA3AF; margin-bottom:4px;'>🏦 Margine Ombra Utilizzato</div>"
+                            f"<div style='font-size:1.75rem; font-weight:600; color:#FFD700;'>{formatta_eur(tot_margine_ombra)} €</div>"
+                            f"</div>",
+                            unsafe_allow_html=True,
+                        )
+                    with k3:
+                        st.markdown(
+                            f"<div>"
+                            f"<div style='font-size:0.85rem; color:#9CA3AF; margin-bottom:4px;'>💹 P/L Ombra Live</div>"
+                            f"<div style='font-size:1.75rem; font-weight:600; color:{col_kpi_live};'>{'+' if tot_pnl_live_ombra > 0 else ''}{formatta_eur(tot_pnl_live_ombra)} €</div>"
+                            f"</div>",
+                            unsafe_allow_html=True,
+                        )
+                    with k4:
+                        st.markdown(
+                            f"<div>"
+                            f"<div style='font-size:0.85rem; color:#9CA3AF; margin-bottom:4px;'>📜 P/L Cumulato</div>"
+                            f"<div style='font-size:1.75rem; font-weight:600; color:{col_kpi_cumulato};'>{'+' if tot_pnl_cumulato > 0 else ''}{formatta_eur(tot_pnl_cumulato)} €</div>"
+                            f"</div>",
+                            unsafe_allow_html=True,
+                        )
+
                     st.markdown("---")
-                    st.markdown(f"### 📜 Storico Operazioni Ombra Chiuse ({len(chiuse)})")
-                    righe_storico = []
-                    for c_old in chiuse:
-                        dec_o = CONFIG_STRUMENTI.get(c_old.get("nome", ""), {}).get("decimali", 2)
-                        tf_o = c_old.get("timeframe", "HOUR")
-                        tf_o_lbl = "H1" if tf_o == "HOUR" else ("H4" if tf_o == "HOUR_4" else "Daily")
-                        righe_storico.append({
-                            "Strumento": c_old.get("nome", ""),
-                            "TF": tf_o_lbl,
-                            "Dir": c_old.get("direzione", ""),
-                            "Size": c_old.get("size", 0),
-                            "Data Inizio": c_old.get("data_inizio", ""),
-                            "Data Chiusura": c_old.get("data_chiusura", ""),
-                            "Entry": f"{float(c_old.get('entry_price', 0)):.{dec_o}f}",
-                            "Close": f"{float(c_old.get('close_price', 0)):.{dec_o}f}",
-                            "Motivo": c_old.get("motivo_chiusura", ""),
-                            "P/L Core €": f"{float(c_old.get('pnl_core_eur', 0)):+.2f}",
-                            "P/L Incr €": f"{float(c_old.get('pnl_inc_eur', 0)):+.2f}",
-                            "Totale €": f"{float(c_old.get('pnl_totale_eur', 0)):+.2f}",
-                        })
-                    st.dataframe(pd.DataFrame(righe_storico), use_container_width=True, hide_index=True)
 
-                    if st.button("🗑️ Svuota Storico Ombra", key=f"om_clear_hist_{conto_selezionato}", disabled=(not is_operativo)):
-                        elimina_storico_ombra(conto_selezionato)
-                        st.rerun()
+                    # Modulo inserimento nuova operazione Core Ombra
+                    with st.expander("➕ Inserisci Nuova Posizione Core Ombra", expanded=(len(attive) == 0)):
+                        strumenti_disp = list(CONFIG_STRUMENTI.keys())
+                        tf_mappa = {"H1": "HOUR", "H4": "HOUR_4", "Daily": "DAY"}
+
+                        c_f1, c_f2, c_f3 = st.columns(3)
+                        with c_f1:
+                            sel_strum = st.selectbox("Strumento", strumenti_disp, key=f"om_strum_{conto_selezionato}")
+                        with c_f2:
+                            sel_tf_lbl = st.selectbox("Timeframe", ["H1", "H4", "Daily"], key=f"om_tf_{conto_selezionato}")
+                        with c_f3:
+                            sel_dir = st.selectbox("Direzione", ["LONG", "SHORT"], key=f"om_dir_{conto_selezionato}")
+
+                        c_f4, c_f5, c_f6 = st.columns(3)
+                        with c_f4:
+                            val_size = st.number_input("Size Core", min_value=0.1, max_value=50.0, value=4.0, step=0.5, format="%.2f", key=f"om_size_{conto_selezionato}")
+                        with c_f5:
+                            val_prezzo_str = st.text_input("Prezzo Ingresso Core", value="", placeholder="Es. 1.0850 oppure 2650.5", key=f"om_px_{conto_selezionato}")
+                        with c_f6:
+                            d_col1, d_col2 = st.columns([1.4, 1.0])
+                            with d_col1:
+                                val_data = st.date_input("Data Inizio", value=now_it().date(), format="DD/MM/YYYY", key=f"om_data_{conto_selezionato}")
+                            with d_col2:
+                                val_ora = st.text_input("Ora (rif.)", value="09:00", key=f"om_ora_{conto_selezionato}")
+
+                        c_f7, c_f8, c_f9 = st.columns([1, 1, 2])
+                        with c_f7:
+                            val_size_max = st.number_input("Size Max Trend", min_value=1.0, max_value=100.0, value=10.0, step=1.0, format="%.1f", key=f"om_smax_{conto_selezionato}")
+                        with c_f8:
+                            val_scala = st.number_input("Scala Incr.", min_value=1, max_value=10, value=2, step=1, key=f"om_scala_{conto_selezionato}")
+                        with c_f9:
+                            st.markdown("<div style='height: 26px;'></div>", unsafe_allow_html=True)
+                            btn_avvia_ombra = st.button(
+                                "👤 Avvia Operazione Ombra",
+                                type="primary",
+                                use_container_width=True,
+                                disabled=(not is_operativo),
+                                key=f"om_btn_avvia_{conto_selezionato}",
+                            )
+
+                        if btn_avvia_ombra:
+                            px_clean = str(val_prezzo_str or "").replace(",", ".").strip()
+                            try:
+                                px_num = float(px_clean)
+                            except ValueError:
+                                px_num = 0.0
+
+                            if px_num <= 0:
+                                st.error("Inserisci un Prezzo Ingresso Core numerico valido (> 0).")
+                            else:
+                                data_rif = f"{val_data.strftime('%Y-%m-%d')} {str(val_ora or '').strip()}".strip()
+                                crea_operazione_ombra(
+                                    conto=conto_selezionato,
+                                    nome=sel_strum,
+                                    timeframe=tf_mappa[sel_tf_lbl],
+                                    direzione=sel_dir,
+                                    size=float(val_size),
+                                    entry_price=px_num,
+                                    data_inizio_str=data_rif,
+                                    size_max=float(val_size_max),
+                                    scala=int(val_scala),
+                                    min_body=10,
+                                )
+                                st.success(f"Operazione Ombra {sel_strum} ({sel_tf_lbl}) {sel_dir} @ {px_num} avviata su {conto_selezionato}.")
+                                st.rerun()
+
+                    # Tabella riassuntiva compatta per righe e colonne delle Campagne Ombra Attive
+                    if not attive:
+                        st.info("Nessuna operazione Ombra attiva al momento su questo conto Demo.")
+                    else:
+                        st.markdown("<div style='margin-top: 8px;'></div>", unsafe_allow_html=True)
+                        ch1, ch2, ch3, ch4, ch5, ch6, ch7, ch8 = st.columns(
+                            [1.8, 1.2, 1.2, 1.2, 1.2, 1.7, 1.5, 1.2], vertical_alignment="center"
+                        )
+                        with ch1: st.markdown("<b style='color:#888; font-size:0.76rem;'>STRUMENTO / TF</b>", unsafe_allow_html=True)
+                        with ch2: st.markdown("<b style='color:#888; font-size:0.76rem;'>DATA / ORA</b>", unsafe_allow_html=True)
+                        with ch3: st.markdown("<b style='color:#888; font-size:0.76rem;'>DIR / SIZE</b>", unsafe_allow_html=True)
+                        with ch4: st.markdown("<b style='color:#888; font-size:0.76rem;'>APERTURA</b>", unsafe_allow_html=True)
+                        with ch5: st.markdown("<b style='color:#888; font-size:0.76rem;'>ULTIMO</b>", unsafe_allow_html=True)
+                        with ch6: st.markdown("<b style='color:#888; font-size:0.76rem;'>KJ55 / TK21</b>", unsafe_allow_html=True)
+                        with ch7: st.markdown("<b style='color:#888; font-size:0.76rem;'>P/L TOTALE</b>", unsafe_allow_html=True)
+                        with ch8: st.markdown("<b style='color:#888; font-size:0.76rem; text-align:center;'>AZIONI</b>", unsafe_allow_html=True)
+                        st.markdown("<hr style='margin-top:3px; margin-bottom:8px; border-top:1px solid rgba(255,255,255,0.12);'>", unsafe_allow_html=True)
+
+                        for oid, camp in attive.items():
+                            nome = camp.get("nome", "")
+                            tf_val = camp.get("timeframe", "HOUR")
+                            tf_lbl = "H1" if tf_val == "HOUR" else ("H4" if tf_val == "HOUR_4" else "D1")
+                            direz = camp.get("direzione", "LONG")
+                            dec = CONFIG_STRUMENTI.get(nome, {}).get("decimali", 2)
+                            entry_core = float(camp.get("entry_price", 0) or 0)
+                            sz_core = float(camp.get("size", 0) or 0)
+                            data_in = str(camp.get("data_inizio", "-") or "-").strip()
+                            parti_dt = data_in.split()
+                            data_riga1 = parti_dt[0] if parti_dt else "-"
+                            if len(data_riga1) == 10 and data_riga1[4] == "-" and data_riga1[7] == "-":
+                                data_riga1 = f"{data_riga1[8:10]}/{data_riga1[5:7]}/{data_riga1[0:4]}"
+                            ora_riga2 = " ".join(parti_dt[1:]) if len(parti_dt) > 1 else ""
+                            if ora_riga2 and ":" not in ora_riga2 and ora_riga2.isdigit():
+                                ora_riga2 = f"{int(ora_riga2):02d}:00"
+
+                            det = dettagli_attive[oid]
+                            live_px = det["live_px"]
+                            pnl_core = det["pnl_core_eur"]
+                            pnl_inc_fl = det["pnl_inc_float_eur"]
+                            pnl_inc_rl = det["pnl_inc_real_eur"]
+                            pnl_inc_tot = round(pnl_inc_fl + pnl_inc_rl, 2)
+                            pnl_tot = det["pnl_tot_eur"]
+                            marg_c = det["margine_eur"]
+                            incr_rows = det["incr_rows"]
+
+                            inc_sizes = [f"{float(r.get('size', 0)):g}" for r in incr_rows if float(r.get("size", 0) or 0) > 0]
+                            size_expr = "+".join([f"{sz_core:g}"] + inc_sizes)
+
+                            tk_v = camp.get("current_tk")
+                            kj_v = camp.get("current_kj")
+                            if tk_v is None or kj_v is None:
+                                tk_loc, kj_loc = calcola_tk_kj_locali_ombra(conto_selezionato, nome, tf_val)
+                                if tk_loc is not None and kj_loc is not None:
+                                    tk_v, kj_v = tk_loc, kj_loc
+                                    camp["current_tk"] = tk_v
+                                    camp["current_kj"] = kj_v
+                                    salva_ombra(conto_selezionato, ombra_data)
+
+                            tk_str = f"{float(tk_v):.{dec}f}" if tk_v is not None else "N/D"
+                            kj_str = f"{float(kj_v):.{dec}f}" if kj_v is not None else "N/D"
+                            live_str = f"{float(live_px):.{dec}f}" if live_px is not None else "N/D"
+
+                            dir_col = "#4ade80" if direz == "LONG" else "#FA8072"
+                            dir_tag = "🟢 LONG" if direz == "LONG" else "🔴 SHORT"
+                            entry_col = "#4ade80" if direz == "LONG" else "#FA8072"
+                            tot_col = "#4ade80" if pnl_tot > 0 else ("#ff6b6b" if pnl_tot < 0 else "#aaa")
+                            ora_lbl = f"Ore: {ora_riga2}" if ora_riga2 else "Ore: —"
+
+                            core_ref_o = camp.get("core_ref_line", "KJ")
+                            lbl_sig_core = "TK" if core_ref_o == "TK" else "KJ"
+                            sig_badge = ""
+                            if camp.get("signal_candle_active") and camp.get("signal_stop_price") is not None:
+                                sig_badge = f"<div style='font-size:0.70rem; color:#FBBF24;'>🔔 Stop {lbl_sig_core}: {float(camp['signal_stop_price']):.{dec}f}</div>"
+                            elif camp.get("signal_candle_tk_active") and camp.get("signal_stop_price_tk") is not None:
+                                sig_badge = f"<div style='font-size:0.70rem; color:#FBBF24;'>🔔 Stop TK Incr: {float(camp['signal_stop_price_tk']):.{dec}f}</div>"
+
+                            sub_pnl_html = ""
+                            if incr_rows:
+                                c_sub_col = "#00E676" if pnl_core > 0 else ("#FA8072" if pnl_core < 0 else "#9CA3AF")
+                                i_sub_col = "#00E676" if pnl_inc_fl > 0 else ("#FA8072" if pnl_inc_fl < 0 else "#9CA3AF")
+                                sub_pnl_html = (
+                                    f"<div style='font-size:0.72rem; color:#9CA3AF; font-weight:normal;'>"
+                                    f"Core: <span style='color:{c_sub_col}; font-weight:normal;'>{'+' if pnl_core > 0 else ''}{formatta_eur(pnl_core)} €</span> | "
+                                    f"Incr: <span style='color:{i_sub_col}; font-weight:normal;'>{'+' if pnl_inc_fl > 0 else ''}{formatta_eur(pnl_inc_fl)} €</span></div>"
+                                )
+
+                            with st.container(border=True):
+                                rc1, rc2, rc3, rc4, rc5, rc6, rc7, rc8 = st.columns(
+                                    [1.8, 1.2, 1.2, 1.2, 1.2, 1.7, 1.5, 1.2], vertical_alignment="center"
+                                )
+                                with rc1:
+                                    st.markdown(
+                                        f"<div style='font-size:0.95rem; font-weight:bold; color:#FFD700;'>{nome} <span style='color:#C084FC; font-size:0.80rem;'>[{tf_lbl}]</span></div>",
+                                        unsafe_allow_html=True,
+                                    )
+                                with rc2:
+                                    st.markdown(
+                                        f"<div style='font-size:0.84rem; color:#ddd; font-weight:600;'>{data_riga1}</div>"
+                                        f"<div style='font-size:0.78rem; color:#9CA3AF;'>{ora_lbl}</div>",
+                                        unsafe_allow_html=True,
+                                    )
+                                with rc3:
+                                    st.markdown(
+                                        f"<div style='color:{dir_col}; font-size:0.82rem; font-weight:bold;'>{dir_tag}</div>"
+                                        f"<div style='font-size:0.84rem; color:#eee; font-weight:600;'>Size = {size_expr}</div>",
+                                        unsafe_allow_html=True,
+                                    )
+                                with rc4:
+                                    st.markdown(
+                                        f"<div style='font-family:monospace; font-size:0.95rem; color:{entry_col}; font-weight:bold;'>{entry_core:.{dec}f}</div>",
+                                        unsafe_allow_html=True,
+                                    )
+                                with rc5:
+                                    st.markdown(
+                                        f"<div style='font-family:monospace; font-size:0.98rem; color:#9CA3AF; font-weight:bold;'>{live_str}</div>",
+                                        unsafe_allow_html=True,
+                                    )
+                                with rc6:
+                                    st.markdown(
+                                        f"<div style='font-family:monospace; font-size:0.78rem; color:#00E676; text-decoration:underline; font-weight:normal;'>MG: {formatta_eur(marg_c)} €</div>"
+                                        f"<div style='font-family:monospace; font-size:0.84rem; color:#FFD700; font-weight:bold;'>KJ: {kj_str}</div>"
+                                        f"<div style='font-family:monospace; font-size:0.84rem; color:#00BFFF; font-weight:bold;'>TK: {tk_str}</div>"
+                                        f"{sig_badge}",
+                                        unsafe_allow_html=True,
+                                    )
+                                with rc7:
+                                    st.markdown(
+                                        f"<div style='font-size:1.05rem; font-weight:bold; color:{tot_col};'>{'+' if pnl_tot > 0 else ''}{formatta_eur(pnl_tot)} €</div>"
+                                        f"{sub_pnl_html}",
+                                        unsafe_allow_html=True,
+                                    )
+                                with rc8:
+                                    b_det, b_cls = st.columns(2)
+                                    with b_det:
+                                        with st.popover("📋", use_container_width=True):
+                                            st.markdown(f"**{nome} [{tf_lbl}] • {oid}**")
+                                            if incr_rows:
+                                                st.markdown(f"**Incrementi Aperti ({len(incr_rows)}):**")
+                                                for r in incr_rows:
+                                                    be_s = "BE ✅" if r.get("be_active") else ""
+                                                    sl_s = f"SL {float(r['sl_price']):.{dec}f}" if r.get("sl_price") is not None else ""
+                                                    st.caption(
+                                                        f"• {r.get('size', 0):g}c @ {float(r.get('entry', 0)):.{dec}f} | "
+                                                        f"{'+' if r['pnl_eur'] > 0 else ''}{formatta_eur(r['pnl_eur'])} € {be_s} {sl_s}"
+                                                    )
+                                            st.markdown("**Ultimi Eventi:**")
+                                            for r_log in reversed(camp.get("storico", [])[-10:]):
+                                                st.text(r_log)
+                                    with b_cls:
+                                        if is_operativo:
+                                            with st.popover("❌", use_container_width=True):
+                                                st.markdown(f"Chiudere Ombra **{nome}** ({sz_core:g}c)?")
+                                                if st.button("Conferma", key=f"om_close_{conto_selezionato}_{oid}", type="primary", use_container_width=True):
+                                                    chiudi_ombra_su_storico(
+                                                        conto=conto_selezionato,
+                                                        oid=oid,
+                                                        close_price=det["ref_px"],
+                                                        motivo="Chiusura Manuale Ombra",
+                                                        prezzi_live=prezzi_live,
+                                                        config_strumenti=CONFIG_STRUMENTI,
+                                                        get_eur_rate_fn=get_eur_rate,
+                                                    )
+                                                    st.rerun()
+                                        else:
+                                            st.button("❌", key=f"om_dis_{conto_selezionato}_{oid}", disabled=True, use_container_width=True)
+
+                    # Storico Ombra Chiuse
+                    if chiuse:
+                        st.markdown("---")
+                        st.markdown(f"### 📜 Storico Operazioni Ombra Chiuse ({len(chiuse)})")
+                        righe_storico = []
+                        for c_old in chiuse:
+                            dec_o = CONFIG_STRUMENTI.get(c_old.get("nome", ""), {}).get("decimali", 2)
+                            tf_o = c_old.get("timeframe", "HOUR")
+                            tf_o_lbl = "H1" if tf_o == "HOUR" else ("H4" if tf_o == "HOUR_4" else "Daily")
+                            righe_storico.append({
+                                "Strumento": c_old.get("nome", ""),
+                                "TF": tf_o_lbl,
+                                "Dir": c_old.get("direzione", ""),
+                                "Size": c_old.get("size", 0),
+                                "Data Inizio": c_old.get("data_inizio", ""),
+                                "Data Chiusura": c_old.get("data_chiusura", ""),
+                                "Entry": f"{float(c_old.get('entry_price', 0)):.{dec_o}f}",
+                                "Close": f"{float(c_old.get('close_price', 0)):.{dec_o}f}",
+                                "Motivo": c_old.get("motivo_chiusura", ""),
+                                "P/L Core €": f"{float(c_old.get('pnl_core_eur', 0)):+.2f}",
+                                "P/L Incr €": f"{float(c_old.get('pnl_inc_eur', 0)):+.2f}",
+                                "Totale €": f"{float(c_old.get('pnl_totale_eur', 0)):+.2f}",
+                            })
+                        st.dataframe(pd.DataFrame(righe_storico), use_container_width=True, hide_index=True)
+
+                        if st.button("🗑️ Svuota Storico Ombra", key=f"om_clear_hist_{conto_selezionato}", disabled=(not is_operativo)):
+                            elimina_storico_ombra(conto_selezionato)
+                            st.rerun()
+
+                with sub_om_mod:
+                    st.markdown("#### ✏️ Modifica Operazione Ombra in Corso")
+                    if not attive:
+                        st.info("Nessuna operazione Ombra attiva al momento su questo conto Demo.")
+                    else:
+                        strumenti_disp_m = list(CONFIG_STRUMENTI.keys())
+                        tf_mappa_m = {"H1": "HOUR", "H4": "HOUR_4", "Daily": "DAY"}
+                        tf_rev_m = {"HOUR": "H1", "HOUR_4": "H4", "DAY": "Daily"}
+
+                        oid_list = list(attive.keys())
+
+                        def _fmt_oid(oid_k):
+                            c_k = attive.get(oid_k, {})
+                            tf_l = tf_rev_m.get(c_k.get("timeframe", "HOUR"), "H1")
+                            d_k = c_k.get("direzione", "LONG")
+                            sz_k = float(c_k.get("size", 0) or 0)
+                            px_k = float(c_k.get("entry_price", 0) or 0)
+                            dec_k = CONFIG_STRUMENTI.get(c_k.get("nome", ""), {}).get("decimali", 2)
+                            dt_k = str(c_k.get("data_inizio", "") or "")
+                            return f"{c_k.get('nome', '')} [{tf_l}] {d_k} ({sz_k:g}c) @ {px_k:.{dec_k}f} | {dt_k}"
+
+                        sel_oid_mod = st.selectbox(
+                            "Seleziona operazione Ombra in corso",
+                            oid_list,
+                            format_func=_fmt_oid,
+                            key=f"om_mod_sel_{conto_selezionato}",
+                        )
+                        camp_sel = attive.get(sel_oid_mod, {})
+
+                        sync_key = f"om_mod_sync_{conto_selezionato}"
+                        sig_sel = (sel_oid_mod, camp_sel.get("modified_ts") or camp_sel.get("created_ts"))
+                        if st.session_state.get(sync_key) != sig_sel:
+                            st.session_state[sync_key] = sig_sel
+                            st.session_state[f"om_mod_strum_{conto_selezionato}"] = (
+                                camp_sel.get("nome", strumenti_disp_m[0])
+                                if camp_sel.get("nome") in strumenti_disp_m
+                                else strumenti_disp_m[0]
+                            )
+                            st.session_state[f"om_mod_tf_{conto_selezionato}"] = tf_rev_m.get(camp_sel.get("timeframe", "HOUR"), "H1")
+                            st.session_state[f"om_mod_dir_{conto_selezionato}"] = camp_sel.get("direzione", "LONG")
+                            st.session_state[f"om_mod_size_{conto_selezionato}"] = float(camp_sel.get("size", 4.0) or 4.0)
+                            st.session_state[f"om_mod_px_{conto_selezionato}"] = str(camp_sel.get("entry_price", ""))
+                            st.session_state[f"om_mod_smax_{conto_selezionato}"] = float(camp_sel.get("size_max", 10.0) or 10.0)
+                            st.session_state[f"om_mod_scala_{conto_selezionato}"] = int(camp_sel.get("scala", 2) or 2)
+                            dt_parts = str(camp_sel.get("data_inizio", "") or "").split()
+                            d_parsed = now_it().date()
+                            o_parsed = "09:00"
+                            if dt_parts:
+                                try:
+                                    d_parsed = datetime.strptime(dt_parts[0], "%Y-%m-%d").date()
+                                except Exception:
+                                    pass
+                                if len(dt_parts) > 1:
+                                    o_parsed = dt_parts[1]
+                            st.session_state[f"om_mod_data_{conto_selezionato}"] = d_parsed
+                            st.session_state[f"om_mod_ora_{conto_selezionato}"] = o_parsed
+
+                        m1, m2, m3 = st.columns(3)
+                        with m1:
+                            mod_strum = st.selectbox("Strumento", strumenti_disp_m, key=f"om_mod_strum_{conto_selezionato}", disabled=(not is_operativo))
+                        with m2:
+                            mod_tf_lbl = st.selectbox("Timeframe", ["H1", "H4", "Daily"], key=f"om_mod_tf_{conto_selezionato}", disabled=(not is_operativo))
+                        with m3:
+                            mod_dir = st.selectbox("Direzione", ["LONG", "SHORT"], key=f"om_mod_dir_{conto_selezionato}", disabled=(not is_operativo))
+
+                        m4, m5, m6 = st.columns(3)
+                        with m4:
+                            mod_size = st.number_input("Size Core", min_value=0.1, max_value=50.0, step=0.5, format="%.2f", key=f"om_mod_size_{conto_selezionato}", disabled=(not is_operativo))
+                        with m5:
+                            mod_px_str = st.text_input("Prezzo Ingresso Core", key=f"om_mod_px_{conto_selezionato}", disabled=(not is_operativo))
+                        with m6:
+                            md_col1, md_col2 = st.columns([1.4, 1.0])
+                            with md_col1:
+                                mod_data = st.date_input("Data Inizio", format="DD/MM/YYYY", key=f"om_mod_data_{conto_selezionato}", disabled=(not is_operativo))
+                            with md_col2:
+                                mod_ora = st.text_input("Ora (rif.)", key=f"om_mod_ora_{conto_selezionato}", disabled=(not is_operativo))
+
+                        m7, m8, m9 = st.columns([1, 1, 2])
+                        with m7:
+                            mod_smax = st.number_input("Size Max Trend", min_value=1.0, max_value=100.0, step=1.0, format="%.1f", key=f"om_mod_smax_{conto_selezionato}", disabled=(not is_operativo))
+                        with m8:
+                            mod_scala = st.number_input("Scala Incr.", min_value=1, max_value=10, step=1, key=f"om_mod_scala_{conto_selezionato}", disabled=(not is_operativo))
+                        with m9:
+                            st.markdown("<div style='height: 26px;'></div>", unsafe_allow_html=True)
+                            btn_salva_mod = st.button(
+                                "💾 Salva Modifiche e Ricalcola",
+                                type="primary",
+                                use_container_width=True,
+                                disabled=(not is_operativo),
+                                key=f"om_btn_salva_mod_{conto_selezionato}",
+                            )
+
+                        if btn_salva_mod:
+                            px_clean_m = str(mod_px_str or "").replace(",", ".").strip()
+                            try:
+                                px_num_m = float(px_clean_m)
+                            except ValueError:
+                                px_num_m = 0.0
+                            if px_num_m <= 0:
+                                st.error("Inserisci un Prezzo Ingresso Core numerico valido (> 0).")
+                            else:
+                                data_rif_m = f"{mod_data.strftime('%Y-%m-%d')} {str(mod_ora or '').strip()}".strip()
+                                ok_upd = aggiorna_operazione_ombra(
+                                    conto=conto_selezionato,
+                                    oid=sel_oid_mod,
+                                    nome=mod_strum,
+                                    timeframe=tf_mappa_m[mod_tf_lbl],
+                                    direzione=mod_dir,
+                                    size=float(mod_size),
+                                    entry_price=px_num_m,
+                                    data_inizio_str=data_rif_m,
+                                    size_max=float(mod_smax),
+                                    scala=int(mod_scala),
+                                    min_body=10,
+                                )
+                                if ok_upd:
+                                    st.success(f"Operazione Ombra aggiornata e ricalcolata: {mod_strum} ({mod_tf_lbl}) {mod_dir} @ {px_num_m}.")
+                                    st.rerun()
+                                else:
+                                    st.error("Operazione non più trovata tra le attive.")
 
             renderizza_tab_ombra()
 
