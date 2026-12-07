@@ -33,7 +33,7 @@ Remove-Item $errFile -ErrorAction SilentlyContinue
 if ($POD_DASH -notmatch '^macchinetta-dashboard-[a-z0-9-]+$') {
     Write-Host "Impossibile trovare il pod Dashboard: $errTxt" -ForegroundColor Red
     if ("$errTxt" -match "Unauthorized|credentials|401") {
-        Invia-Ntfy "SYNC XTRADER FALLITA" "Token kubeconfig scaduto (401). Serve nuovo KubeConfig da Rancher." "warning"
+        Write-Host "Token kubeconfig scaduto (401). Serve nuovo KubeConfig da Rancher (nessuna notifica ntfy)." -ForegroundColor Red
     } else {
         Invia-Ntfy "SYNC XTRADER FALLITA" "Pod Dashboard non trovato." "warning"
     }
