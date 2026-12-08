@@ -2570,6 +2570,7 @@ def esegui_ciclo_ombra(prezzi_live, candele_appena_chiuse):
 
 LAST_FETCH_BOUNDARY = {}
 _LAST_TREND_POS_CACHE = {"ts": 0.0, "data": [], "valid": False}
+_POS_MISSING_TRACKER = {}
 
 def esegui_ciclo_trend():
     # Lettura prezzi live locali e posizioni aperte reali (a 0 chiamate API a IG)
@@ -2577,6 +2578,7 @@ def esegui_ciclo_trend():
     prezzi_bid_ask = {}
     posizioni_live_ig = []
     has_pos_live_data = False
+    pos_snapshot_ts = 0.0
     stato_sys_mtime = 0.0
     if os.path.exists(STATO_SISTEMA):
         try:
@@ -2590,8 +2592,11 @@ def esegui_ciclo_trend():
                 d_st = json.load(f_st)
                 prezzi_live = d_st.get("prezzi_live", {})
                 prezzi_bid_ask = d_st.get("prezzi_bid_ask", {})
-                posizioni_live_ig = d_st.get("posizioni", [])
-                has_pos_live_data = "posizioni" in d_st
+                pos_ts_raw = float(d_st.get("posizioni_ts", 0) or 0)
+                if "posizioni" in d_st and (pos_ts_raw == 0 or (time.time() - pos_ts_raw) <= 90.0):
+                    posizioni_live_ig = d_st.get("posizioni", [])
+                    has_pos_live_data = True
+                    pos_snapshot_ts = pos_ts_raw if pos_ts_raw > 0 else stato_sys_mtime
         except Exception:
             pass
 
@@ -2660,6 +2665,7 @@ def esegui_ciclo_trend():
                 if r_pos is not None and r_pos.status_code == 200:
                     posizioni_live_ig = r_pos.json().get('positions', [])
                     has_pos_live_data = True
+                    pos_snapshot_ts = now_pos_ts
                     _LAST_TREND_POS_CACHE["ts"] = now_pos_ts
                     _LAST_TREND_POS_CACHE["data"] = posizioni_live_ig
                     _LAST_TREND_POS_CACHE["valid"] = True
@@ -2668,9 +2674,16 @@ def esegui_ciclo_trend():
         elif _LAST_TREND_POS_CACHE["valid"]:
             posizioni_live_ig = _LAST_TREND_POS_CACHE["data"]
             has_pos_live_data = True
+            pos_snapshot_ts = _LAST_TREND_POS_CACHE["ts"]
 
     if has_pos_live_data and posizioni_live_ig:
         live_deal_ids = {str(p.get('position', {}).get('dealId')).strip() for p in posizioni_live_ig if p.get('position', {}).get('dealId')}
+        # Proteggi i ticket ancora attivi in memoria fino a conferma multipla di chiusura (CASO B)
+        for s_d in parametri.values():
+            if s_d.get("tipo_strategia", "TREND") == "TREND" and s_d.get("stato") in ("LONG", "SHORT"):
+                for p_m in (s_d.get("posizioni_core", []) + s_d.get("posizioni_incr", [])):
+                    if p_m.get("ticket"):
+                        live_deal_ids.add(str(p_m.get("ticket")).strip())
         sincronizza_deal_trend_con_ig(None, live_deal_ids)
 
     for nome, dati in parametri.items():
@@ -2961,6 +2974,7 @@ def esegui_ciclo_trend():
             
             # CASO A: Esistono posizioni aperte reali su IG per questo strumento
             if pos_ig_strum:
+                _POS_MISSING_TRACKER.pop(nome, None)
                 # Se il motore locale è spento, o FLAT, o ha perso la Core: RIAGGANCIA SUBITO!
                 if engine.pm.core_position is None or not engine.is_running or engine.current_direction == "FLAT":
                     pos_ordinate = sorted(pos_ig_strum, key=lambda x: x.get('position', {}).get('createdDate', ''))
@@ -3088,6 +3102,22 @@ def esegui_ciclo_trend():
                 if core_p and (time.time() - getattr(core_p, "opened_at", 0)) < 60:
                     continue
                 if engine.pm.core_position or engine.pm.increments:
+                    # Salvaguardia anti-falso-reset: richiedi almeno 3 snapshot IG distinti e >= 20s consecutivi di assenza
+                    now_chk = time.time()
+                    snap_key = round(float(pos_snapshot_ts or now_chk), 3)
+                    trk = _POS_MISSING_TRACKER.get(nome)
+                    if trk is None:
+                        trk = {"first_ts": now_chk, "snaps": {snap_key}, "logged": False}
+                        _POS_MISSING_TRACKER[nome] = trk
+                    else:
+                        trk["snaps"].add(snap_key)
+                    elapsed_miss = now_chk - trk["first_ts"]
+                    if len(trk["snaps"]) < 3 or elapsed_miss < 20.0:
+                        if not trk["logged"]:
+                            trk["logged"] = True
+                            print_log(nome, f"⏳ Riconciliazione IG: posizione momentaneamente assente su /positions, attendo conferma multipla ({len(trk['snaps'])}/3) prima di resettare.")
+                        continue
+                    _POS_MISSING_TRACKER.pop(nome, None)
                     has_recent_stop = any("STOP" in r.upper() or "[PNL:" in r.upper() for r in storico[-5:])
                     if not has_recent_stop:
                         core_p = engine.pm.core_position

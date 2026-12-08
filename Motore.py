@@ -1267,10 +1267,10 @@ def esegui_motore():
 
             if is_weekend_active():
                 if ora_attuale - ultimo_controllo_saldo >= 30:
-                    ottieni_e_scrivi_saldo(h, prezzi_live, distanze_minime, prezzi_bid_ask, posizioni=posizioni_totali, ordini_pendenti=ordini_totali)
+                    ottieni_e_scrivi_saldo(h, prezzi_live, distanze_minime, prezzi_bid_ask, posizioni=None, ordini_pendenti=ordini_totali)
                     ultimo_controllo_saldo = ora_attuale
                 else:
-                    tocca_heartbeat_stato_sistema(prezzi_live, distanze_minime, prezzi_bid_ask, posizioni=posizioni_totali, ordini_pendenti=ordini_totali)
+                    tocca_heartbeat_stato_sistema(prezzi_live, distanze_minime, prezzi_bid_ask, posizioni=None, ordini_pendenti=ordini_totali)
                 time.sleep(15)
                 continue
 
@@ -1287,9 +1287,11 @@ def esegui_motore():
                 distanze_minime[n] = v["min_dist"]
                 prezzi_bid_ask[n] = {"bid": v["bid"], "ask": v["ask"]}
             
+            posizioni_fetch_ok = False
             resp_pos_global = chiamata_api_sicura('GET', f"{BASE_URL}/positions", h)
             if resp_pos_global and resp_pos_global.status_code == 200:
                 posizioni_totali = resp_pos_global.json().get('positions', [])
+                posizioni_fetch_ok = True
             elif resp_pos_global is not None and resp_pos_global.status_code == 401 and (ora_attuale - ultimo_rinnovo_401) >= 300:
                 ultimo_rinnovo_401 = ora_attuale
                 if esegui_login_ig() and os.path.exists(FILE_TOKEN):
@@ -1335,11 +1337,12 @@ def esegui_motore():
             else:
                 ordini_totali = []
 
+            pos_da_salvare = posizioni_totali if posizioni_fetch_ok else None
             if ora_attuale - ultimo_controllo_saldo >= 45:
-                ottieni_e_scrivi_saldo(h, prezzi_live, distanze_minime, prezzi_bid_ask, posizioni=posizioni_totali, ordini_pendenti=ordini_totali)
+                ottieni_e_scrivi_saldo(h, prezzi_live, distanze_minime, prezzi_bid_ask, posizioni=pos_da_salvare, ordini_pendenti=ordini_totali)
                 ultimo_controllo_saldo = ora_attuale
             else:
-                tocca_heartbeat_stato_sistema(prezzi_live, distanze_minime, prezzi_bid_ask, posizioni=posizioni_totali, ordini_pendenti=ordini_totali)
+                tocca_heartbeat_stato_sistema(prezzi_live, distanze_minime, prezzi_bid_ask, posizioni=pos_da_salvare, ordini_pendenti=ordini_totali)
 
             if dati_mem_range:
                 dati = dati_mem_range
