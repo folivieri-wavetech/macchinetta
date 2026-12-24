@@ -242,12 +242,18 @@ def esegui_sync_candele(forza=False):
                                     with open(dest, "r", encoding="utf-8") as f_old:
                                         old_data = json.load(f_old)
                                     if isinstance(old_data, list) and old_data:
-                                        snaps = {c.get("snapshotTime"): c for c in old_data if c.get("snapshotTime")}
-                                        for c in prices:
-                                            s = c.get("snapshotTime")
-                                            if s:
-                                                snaps[s] = c
-                                        merged_list = sorted(snaps.values(), key=lambda x: x.get("snapshotTime", ""))[-max_keep:]
+                                        ig_snaps = {c.get("snapshotTime"): c for c in prices if c.get("snapshotTime")}
+                                        if ig_snaps:
+                                            min_ig_snap = min(ig_snaps.keys())
+                                            # Conserva solo lo storico più vecchio della finestra IG ufficiale,
+                                            # rimuovendo eventuali candele fantasma create localmente nei festivi
+                                            snaps = {
+                                                c.get("snapshotTime"): c
+                                                for c in old_data
+                                                if c.get("snapshotTime") and c.get("snapshotTime") < min_ig_snap
+                                            }
+                                            snaps.update(ig_snaps)
+                                            merged_list = sorted(snaps.values(), key=lambda x: x.get("snapshotTime", ""))[-max_keep:]
                                 except Exception:
                                     pass
                             tmp = f"{dest}.tmp.{os.getpid()}"

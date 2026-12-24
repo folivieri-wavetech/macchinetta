@@ -1535,7 +1535,16 @@ def aggiorna_radar_trend(prezzi_live, memoria_attuale):
     except Exception:
         pass
 
-def aggiorna_candele_live_globale(prezzi_live):
+def _is_consecutive_candle(prev_snap, cur_snap, max_gap_sec):
+    try:
+        dt_p = datetime.datetime.strptime(str(prev_snap)[:19], "%Y/%m/%d %H:%M:%S")
+        dt_c = datetime.datetime.strptime(str(cur_snap)[:19], "%Y/%m/%d %H:%M:%S")
+        return 0 < (dt_c - dt_p).total_seconds() <= max_gap_sec
+    except Exception:
+        return True
+
+
+def aggiorna_candele_live_globale(prezzi_live, prezzi_bid_ask=None):
     """
     Costruttore continuo di candele OHLC da tick streaming IG a ZERO chiamate API.
     Aggiorna in tempo reale M5, H1, H4 e D1 per TUTTI i 10 strumenti in CONFIG_STRUMENTI,
@@ -1550,11 +1559,19 @@ def aggiorna_candele_live_globale(prezzi_live):
     min_tot = now_t.hour * 60 + now_t.minute
     candele_chiuse = {}
     is_venerdi_23 = (now_t.weekday() == 4 and now_t.hour == 23)
+    is_festivo_chiuso = (now_t.month == 12 and now_t.day == 25) or (now_t.month == 1 and now_t.day == 1)
     
     for nome, cfg in CONFIG_STRUMENTI.items():
         live_px = prezzi_live.get(nome)
         if not live_px or not isinstance(live_px, (int, float)):
             continue
+
+        mkt_status = None
+        if isinstance(prezzi_bid_ask, dict):
+            raw_st = (prezzi_bid_ask.get(nome) or {}).get("status")
+            if raw_st:
+                mkt_status = str(raw_st).strip().upper()
+        is_mkt_closed = is_festivo_chiuso or (mkt_status is not None and mkt_status != "TRADEABLE")
             
         for tf in ["HOUR", "HOUR_4", "DAY"]:
             # Se per questo strumento e timeframe la chiusura anticipata del venerdì sera è già avvenuta, salta
@@ -1585,8 +1602,8 @@ def aggiorna_candele_live_globale(prezzi_live):
             
             tracker = LIVE_OHLC_TRACKER.get((nome, tf))
             if not tracker:
-                # Durante la chiusura del venerdì non aprire tracker se non esistenti
-                if is_venerdi_23:
+                # Durante la chiusura del venerdì, festivi o mercato IG non TRADEABLE non aprire tracker
+                if is_venerdi_23 or is_mkt_closed:
                     continue
                 # Durante la pausa tecnica (23:00-00:00) per Spot Gold non aprire tracker H1
                 if tf == "HOUR" and is_session_break_active(nome, now_t):
@@ -1602,7 +1619,8 @@ def aggiorna_candele_live_globale(prezzi_live):
                     if tf == "HOUR":
                         is_after_break = (nome in ("Spot Gold",) and " 00:00:00" in curr_snap)
                         is_after_weekend = (now_t.weekday() == 6 and now_t.hour == 22) or (now_t.weekday() == 0 and now_t.hour == 0)
-                        if not is_after_break and not is_after_weekend and last_c.get("closePrice"):
+                        is_cont = _is_consecutive_candle(last_c.get("snapshotTime"), curr_snap, 5400)
+                        if not is_after_break and not is_after_weekend and is_cont and last_c.get("closePrice"):
                             try:
                                 prev_close = float(last_c["closePrice"]["bid"])
                                 init_open = prev_close
@@ -1618,7 +1636,7 @@ def aggiorna_candele_live_globale(prezzi_live):
                                 init_open = float(h1_in_h4[0]["openPrice"]["bid"])
                                 init_high = max(max(float(c["highPrice"]["bid"]) for c in h1_in_h4), live_px)
                                 init_low = min(min(float(c["lowPrice"]["bid"]) for c in h1_in_h4), live_px)
-                            elif last_c.get("closePrice"):
+                            elif last_c.get("closePrice") and _is_consecutive_candle(last_c.get("snapshotTime"), curr_snap, 18000):
                                 init_open = float(last_c["closePrice"]["bid"])
                                 init_high = max(init_open, live_px)
                                 init_low = min(init_open, live_px)
@@ -1632,7 +1650,7 @@ def aggiorna_candele_live_globale(prezzi_live):
                                 init_open = float(h1_today[0]["openPrice"]["bid"])
                                 init_high = max(max(float(c["highPrice"]["bid"]) for c in h1_today), live_px)
                                 init_low = min(min(float(c["lowPrice"]["bid"]) for c in h1_today), live_px)
-                            elif last_c.get("closePrice"):
+                            elif last_c.get("closePrice") and _is_consecutive_candle(last_c.get("snapshotTime"), curr_snap, 93600):
                                 init_open = float(last_c["closePrice"]["bid"])
                                 init_high = max(init_open, live_px)
                                 init_low = min(init_open, live_px)
@@ -1679,7 +1697,7 @@ def aggiorna_candele_live_globale(prezzi_live):
                     try:
                         c_prev_all = carica_candele_locali(nome, "HOUR")
                         prior_c = [c for c in c_prev_all if c.get("snapshotTime") and c["snapshotTime"] < closed_snap]
-                        if prior_c and not is_after_break and not is_after_weekend:
+                        if prior_c and not is_after_break and not is_after_weekend and _is_consecutive_candle(prior_c[-1].get("snapshotTime"), closed_snap, 5400):
                             certified_open = float(prior_c[-1]["closePrice"]["bid"])
                             closed_candle_dict["openPrice"] = {"bid": certified_open, "ask": certified_open, "lastTraded": None}
                             closed_candle_dict["highPrice"]["bid"] = max(closed_candle_dict["highPrice"]["bid"], certified_open)
@@ -1724,9 +1742,11 @@ def aggiorna_candele_live_globale(prezzi_live):
                     except Exception:
                         pass
 
-                # Reset tracker per la nuova candela (o memorizzazione chiusura weekend)
+                # Reset tracker per la nuova candela (o memorizzazione chiusura weekend / mercato chiuso)
                 if is_venerdi_23:
                     FRIDAY_23_CLOSED_DONE.add((nome, tf, now_t.date()))
+                    LIVE_OHLC_TRACKER.pop((nome, tf), None)
+                elif is_mkt_closed:
                     LIVE_OHLC_TRACKER.pop((nome, tf), None)
                 else:
                     new_open = float(closed_candle_dict["closePrice"]["bid"])
@@ -1804,8 +1824,8 @@ def aggiorna_candele_live_globale(prezzi_live):
                         pass
 
             else:
-                # Se siamo in session break per Gold, non tracciare tick a mercato chiuso
-                if tf == "HOUR" and is_session_break_active(nome, now_t):
+                # Se siamo in session break per Gold o mercato chiuso/festivo, non tracciare tick a mercato fermo
+                if is_mkt_closed or (tf == "HOUR" and is_session_break_active(nome, now_t)):
                     continue
                 # Aggiorna candela in corso
                 tracker["high"] = max(tracker["high"], live_px)
@@ -2642,7 +2662,7 @@ def esegui_ciclo_trend():
     # Costruzione continua e chiusura candele OHLC per TUTTI gli strumenti a ZERO chiamate API
     candele_appena_chiuse = {}
     try:
-        candele_appena_chiuse = aggiorna_candele_live_globale(prezzi_live)
+        candele_appena_chiuse = aggiorna_candele_live_globale(prezzi_live, prezzi_bid_ask)
     except Exception as e_cg:
         pass
 

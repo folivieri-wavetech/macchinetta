@@ -1285,7 +1285,7 @@ def esegui_motore():
                 prezzi_live[n] = px
                 ULTIMI_PREZZI_MERCATO[n] = px
                 distanze_minime[n] = v["min_dist"]
-                prezzi_bid_ask[n] = {"bid": v["bid"], "ask": v["ask"]}
+                prezzi_bid_ask[n] = {"bid": v["bid"], "ask": v["ask"], "status": v.get("status")}
             
             posizioni_fetch_ok = False
             resp_pos_global = chiamata_api_sicura('GET', f"{BASE_URL}/positions", h)
