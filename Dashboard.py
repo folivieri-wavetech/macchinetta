@@ -5393,7 +5393,8 @@ else:
                                 )
                                 with rc1:
                                     st.markdown(
-                                        f"<div style='font-size:0.95rem; font-weight:bold; color:#FFD700;'>{nome} <span style='color:#C084FC; font-size:0.80rem;'>[{tf_lbl}]</span></div>",
+                                        f"<div style='font-size:0.95rem; font-weight:bold; color:#FFD700;'>{nome} <span style='color:#C084FC; font-size:0.80rem;'>[{tf_lbl}]</span></div>"
+                                        f"<div style='font-size:0.78rem; color:#9CA3AF;'>Margine: <span style='color:#00E676; font-weight:600;'>{formatta_eur(marg_c)} €</span></div>",
                                         unsafe_allow_html=True,
                                     )
                                 with rc2:
@@ -5420,7 +5421,6 @@ else:
                                     )
                                 with rc6:
                                     st.markdown(
-                                        f"<div style='font-family:monospace; font-size:0.78rem; color:#00E676; text-decoration:underline; font-weight:normal;'>MG: {formatta_eur(marg_c)} €</div>"
                                         f"<div style='font-family:monospace; font-size:0.84rem; color:#FFD700; font-weight:bold;'>KJ: {kj_str}</div>"
                                         f"<div style='font-family:monospace; font-size:0.84rem; color:#00BFFF; font-weight:bold;'>TK: {tk_str}</div>"
                                         f"{sig_badge}",
