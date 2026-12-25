@@ -70,7 +70,8 @@ def verifica_login(username, password):
                 "success": True,
                 "ruolo": ruolo,
                 "tutti_i_conti": user_data.get("tutti_i_conti", False),
-                "conti_autorizzati": user_data.get("conti_autorizzati", [])
+                "conti_autorizzati": user_data.get("conti_autorizzati", []),
+                "nascondi_fiordok_reale": bool(user_data.get("nascondi_fiordok_reale", False))
             }
     return {"success": False}
 
@@ -87,7 +88,8 @@ def get_tutti_utenti():
             "ruolo": ruolo,
             "tutti_i_conti": v.get("tutti_i_conti", False),
             "conti_autorizzati": v.get("conti_autorizzati", []),
-            "credenziali_ig": v.get("credenziali_ig", {})
+            "credenziali_ig": v.get("credenziali_ig", {}),
+            "nascondi_fiordok_reale": bool(v.get("nascondi_fiordok_reale", False))
         }
     return utenti_safe
 
@@ -373,6 +375,14 @@ def aggiorna_conti_utente(username, nuovi_conti):
     db[username]["conti_autorizzati"] = nuovi_conti
     _salva_db(db)
     return True, "Conti aggiornati."
+
+def aggiorna_nascondi_fiordok_reale(username, nascosto: bool):
+    db = _carica_db()
+    if username not in db:
+        return False, "Utente non trovato."
+    db[username]["nascondi_fiordok_reale"] = bool(nascosto)
+    _salva_db(db)
+    return True, "Visibilità FIORDOK_REALE aggiornata."
 
 def elimina_utente(username):
     db = _carica_db()

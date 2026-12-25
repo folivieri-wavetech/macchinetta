@@ -103,7 +103,7 @@ try {
     if (Test-Path "goldrush_fx_tab.py") {
         & $KUBECTL --kubeconfig=$KUBECONFIG cp goldrush_fx_tab.py "macchinetta/${POD_DASH}:/data/goldrush_fx_tab.py"
     }
-    & $KUBECTL --kubeconfig=$KUBECONFIG exec -n macchinetta $POD_DASH -- sh -c "mkdir -p /data/Archivio_Hyper && mv /data/hyper_*.py /data/Archivio_Hyper/ 2>/dev/null || true"
+    & $KUBECTL --kubeconfig=$KUBECONFIG exec -n macchinetta $POD_DASH -- sh -c "mkdir -p /data/Archivio_Hyper /data/FIORDOK_REALE && mv /data/hyper_*.py /data/Archivio_Hyper/ 2>/dev/null || true"
     if (Test-Path "xtrader.py") {
         & $KUBECTL --kubeconfig=$KUBECONFIG cp xtrader.py "macchinetta/${POD_DASH}:/data/xtrader.py"
     }
@@ -120,13 +120,43 @@ try {
     }
     if (Test-Path "hull_trend.json") {
         & $KUBECTL --kubeconfig=$KUBECONFIG cp "hull_trend.json" "macchinetta/${POD_DASH}:/data/hull_trend.json"
-        foreach ($acc in @("FIORDOK_DEMO", "DANY_DEMO", "BONGIOLO_DEMO", "Logs_e_Cache")) {
+        foreach ($acc in @("FIORDOK_DEMO", "DANY_DEMO", "BONGIOLO_DEMO", "FIORDOK_REALE", "Logs_e_Cache")) {
             & $KUBECTL --kubeconfig=$KUBECONFIG cp "hull_trend.json" "macchinetta/${POD_DASH}:/data/$acc/hull_trend.json"
         }
     }
     if (Test-Path "DANY_REALE/.env") {
         & $KUBECTL --kubeconfig=$KUBECONFIG cp "DANY_REALE/.env" "macchinetta/${POD_DASH}:/data/DANY_REALE/.env"
     }
+    if (Test-Path "FIORDOK_REALE/.env") {
+        & $KUBECTL --kubeconfig=$KUBECONFIG cp "FIORDOK_REALE/.env" "macchinetta/${POD_DASH}:/data/FIORDOK_REALE/.env"
+    }
+    $seedFiordokReale = @'
+import os, glob, shutil, json, sys
+dest = "/data/FIORDOK_REALE"
+src = "/data/FIORDOK_DEMO"
+os.makedirs(dest, exist_ok=True)
+if not glob.glob(os.path.join(dest, "candele_*.json")) and os.path.isdir(src):
+    for p in glob.glob(os.path.join(src, "candele_*.json")):
+        shutil.copy2(p, os.path.join(dest, os.path.basename(p)))
+    for extra in ("cache_ultimi_rilevamenti_kj.json", "radar_trend.json"):
+        ep = os.path.join(src, extra)
+        if os.path.exists(ep) and not os.path.exists(os.path.join(dest, extra)):
+            shutil.copy2(ep, os.path.join(dest, extra))
+if not os.path.exists(os.path.join(dest, "memoria_trend.json")):
+    sys.path.insert(0, "/data")
+    instruments = ["AUD/NZD","CAD/JPY","CHF/JPY","EUR/JPY","GBP/JPY","GBP/USD","USD/CAD","USD/CHF","USD/JPY","Spot Gold","US 500 Cash"]
+    mem = {n: {"timeframe": "HOUR", "size": 4, "size_max": 10, "scala": 2, "auto_restart": False, "attivo": False, "comando_reset": False, "direzione": "", "stato": "FLAT", "tipo_strategia": "TREND", "posizioni_core": [], "posizioni_incr": [], "storico_wip_trend": []} for n in instruments}
+    with open(os.path.join(dest, "memoria_trend.json"), "w", encoding="utf-8") as f:
+        json.dump(mem, f, indent=4)
+if not os.path.exists(os.path.join(dest, "memoria_parametri.json")):
+    with open(os.path.join(dest, "memoria_parametri.json"), "w", encoding="utf-8") as f:
+        json.dump({}, f, indent=4)
+if not os.path.exists(os.path.join(dest, "storico_operazioni.csv")):
+    with open(os.path.join(dest, "storico_operazioni.csv"), "w", encoding="utf-8") as f:
+        f.write("Data Ora,Strumento,Operazione,Profitto EUR,Deal ID\n")
+'@
+    $seedB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($seedFiordokReale))
+    & $KUBECTL --kubeconfig=$KUBECONFIG exec -n macchinetta $POD_DASH -- python3 -c "import base64; exec(base64.b64decode('$seedB64').decode())"
     Write-Host "File propagati correttamente nella PVC condivisa (/data)." -ForegroundColor Green
 } finally {
     Pop-Location
@@ -137,7 +167,7 @@ Write-Host "4. ROLLOUT RESTART DEI DEPLOYMENT" -ForegroundColor Cyan
 Write-Host "==========================================" -ForegroundColor Cyan
 & $KUBECTL --kubeconfig=$KUBECONFIG apply -f deploy/motore.yaml -n macchinetta
 & $KUBECTL --kubeconfig=$KUBECONFIG rollout restart deploy/macchinetta-dashboard -n macchinetta
-& $KUBECTL --kubeconfig=$KUBECONFIG rollout restart deploy/macchinetta-motore-bongiolo deploy/macchinetta-motore-dany deploy/macchinetta-motore-fiordok -n macchinetta
+& $KUBECTL --kubeconfig=$KUBECONFIG rollout restart deploy/macchinetta-motore-bongiolo deploy/macchinetta-motore-dany deploy/macchinetta-motore-fiordok deploy/macchinetta-motore-fiordok-reale -n macchinetta
 & $KUBECTL --kubeconfig=$KUBECONFIG rollout status deploy/macchinetta-dashboard -n macchinetta --timeout=120s
 & $KUBECTL --kubeconfig=$KUBECONFIG rollout status deploy/macchinetta-motore-dany -n macchinetta --timeout=120s
 

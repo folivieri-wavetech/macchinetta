@@ -608,13 +608,46 @@ def chiamata_api_sicura(metodo, url, headers, payload=None, max_retries=4):
 def esegui_login_ig():
     h = {"X-IG-API-KEY": config.get("IG_API_KEY"), "Version": "2", "Content-Type": "application/json"}
     p = {"identifier": config.get("IG_USERNAME"), "password": config.get("IG_PASSWORD")}
+    target_acc_id = str(config.get("IG_ACCOUNT_ID") or "").strip()
     
     try:
         r = ig_api_request('POST', f"{BASE_URL}/session", h, payload=p, timeout=10, logger_func=print_log)
         if r and r.status_code == 200:
+            cst = r.headers.get('CST')
+            xst = r.headers.get('X-SECURITY-TOKEN')
+            cur_acc_id = ""
+            try:
+                cur_acc_id = str(r.json().get("currentAccountId") or "").strip()
+            except Exception:
+                cur_acc_id = ""
+
+            if target_acc_id and cur_acc_id != target_acc_id:
+                h_sw = {
+                    "X-IG-API-KEY": config.get("IG_API_KEY"),
+                    "CST": cst,
+                    "X-SECURITY-TOKEN": xst,
+                    "Version": "1",
+                    "Content-Type": "application/json",
+                    "Accept": "application/json; charset=UTF-8",
+                }
+                r_sw = ig_api_request('PUT', f"{BASE_URL}/session", h_sw, payload={"accountId": target_acc_id}, timeout=10, logger_func=print_log)
+                if r_sw is not None and r_sw.status_code == 200:
+                    cst = r_sw.headers.get('CST') or cst
+                    xst = r_sw.headers.get('X-SECURITY-TOKEN') or xst
+                    print_log("SISTEMA", f"🔀 Sessione IG commutata su AccountId {target_acc_id}.")
+                elif r_sw is not None and "accountId-not-different" in str(r_sw.text):
+                    pass
+                else:
+                    msg_sw = f"{r_sw.status_code} - {r_sw.text}" if r_sw else "Nessuna risposta"
+                    print_log("SISTEMA", f"🛑 Switch AccountId {target_acc_id} fallito: {msg_sw}. Blocco login per sicurezza.")
+                    return False
+
+            tok_payload = {"CST": cst, "X-SECURITY-TOKEN": xst}
+            if target_acc_id:
+                tok_payload["accountId"] = target_acc_id
             tmp_tok = f"{FILE_TOKEN}.tmp.{os.getpid()}_{uuid.uuid4().hex[:8]}"
             with open(tmp_tok, "w", encoding="utf-8") as f:
-                json.dump({"CST": r.headers.get('CST'), "X-SECURITY-TOKEN": r.headers.get('X-SECURITY-TOKEN')}, f)
+                json.dump(tok_payload, f)
             os.replace(tmp_tok, FILE_TOKEN)
             return True
         else:
@@ -680,15 +713,23 @@ def ottieni_e_scrivi_saldo(h, prezzi_live=None, dist_min=None, prezzi_bid_ask=No
         r = ig_api_request("GET", f"{BASE_URL}/accounts", headers=h_conti, timeout=10, logger_func=print_log)
         if r is not None and r.status_code == 200:
             dati = r.json()
-            il_mio_conto = dati['accounts'][0]
-            
-            bal = il_mio_conto['balance'].get('balance', 0)
-            disp = il_mio_conto['balance'].get('available', 0)
-            marg = il_mio_conto['balance'].get('deposit', 0)
-            dd = il_mio_conto['balance'].get('profitLoss', 0)
-            
-            msg = "Mercati Chiusi (Weekend)" if is_weekend_active() else "Sistema Online"
-            scrivi_stato_sistema(bal, disp, marg, dd, msg, prezzi_live, dist_min, prezzi_bid_ask, posizioni=posizioni, ordini_pendenti=ordini_pendenti)
+            accounts = dati.get('accounts', [])
+            target_acc_id = str(config.get("IG_ACCOUNT_ID") or "").strip()
+            il_mio_conto = None
+            if target_acc_id:
+                il_mio_conto = next((a for a in accounts if str(a.get("accountId", "")).strip() == target_acc_id), None)
+            elif accounts:
+                il_mio_conto = accounts[0]
+            if il_mio_conto:
+                bal = il_mio_conto['balance'].get('balance', 0)
+                disp = il_mio_conto['balance'].get('available', 0)
+                marg = il_mio_conto['balance'].get('deposit', 0)
+                dd = il_mio_conto['balance'].get('profitLoss', 0)
+                
+                msg = "Mercati Chiusi (Weekend)" if is_weekend_active() else "Sistema Online"
+                scrivi_stato_sistema(bal, disp, marg, dd, msg, prezzi_live, dist_min, prezzi_bid_ask, posizioni=posizioni, ordini_pendenti=ordini_pendenti)
+            else:
+                tocca_heartbeat_stato_sistema(prezzi_live, dist_min, prezzi_bid_ask, posizioni=posizioni, ordini_pendenti=ordini_pendenti)
         else:
             # Fallback heartbeat per garantire che la Dashboard veda sempre il motore connesso
             tocca_heartbeat_stato_sistema(prezzi_live, dist_min, prezzi_bid_ask, posizioni=posizioni, ordini_pendenti=ordini_pendenti)

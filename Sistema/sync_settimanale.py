@@ -211,7 +211,7 @@ def esegui_sync_candele(forza=False):
         return False, msg_err
 
     target_dirs = [".", "Logs_e_Cache", "/data", "/data/Logs_e_Cache"]
-    for acc in ["FIORDOK_DEMO", "DANY_DEMO", "BONGIOLO_DEMO"]:
+    for acc in ["FIORDOK_DEMO", "DANY_DEMO", "BONGIOLO_DEMO", "FIORDOK_REALE"]:
         target_dirs.extend([acc, f"../{acc}", f"/data/{acc}"])
 
     valid_target_dirs = [d for d in set(target_dirs) if os.path.exists(d) and os.path.isdir(d)]

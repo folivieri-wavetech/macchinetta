@@ -103,6 +103,8 @@ if DEV_MODE:
     st.error("⚠️ **MODALITÀ SVILUPPO (DEV_MODE) ATTIVA** - I motori stanno scrivendo messaggi fittizi. Le connessioni API a IG sono sospese.")
 
 # --- FUNZIONI HELPER MULTI-CONTO ---
+CONTI_SOLO_MANAGER = {"FIORDOK_REALE"}
+
 def get_accounts():
     """Scansiona la root e trova tutte le cartelle conto valide filtrando per ruolo."""
     tutti = [d for d in os.listdir() if os.path.isdir(d) and (d.endswith("_DEMO") or d.endswith("_REALE"))]
@@ -112,15 +114,24 @@ def get_accounts():
         if ruolo in ["OWNER", "GUEST"]:
             # OWNER vede solo ed esclusivamente i propri conti autorizzati
             autorizzati = st.session_state.get("conti_autorizzati", [])
-            tutti = [c for c in tutti if c in autorizzati]
+            tutti = [c for c in tutti if c in autorizzati and c.upper() not in CONTI_SOLO_MANAGER]
         elif ruolo in ["MANAGER", "REGISTA"]:
             # Il MANAGER vede tutti i conti ordinari/istituzionali, escludendo quelli degli Owner
             tutti = [c for c in tutti if c not in owner_accounts]
+            cur_user = st.session_state.get("user")
+            hide_fr = st.session_state.get("nascondi_fiordok_reale")
+            if hide_fr is None and cur_user:
+                hide_fr = auth_manager.get_tutti_utenti().get(cur_user, {}).get("nascondi_fiordok_reale", False)
+            if hide_fr:
+                tutti = [c for c in tutti if c.upper() != "FIORDOK_REALE"]
         else:
-            # VIEWER vede solo i suoi conti autorizzati (e mai i conti Owner)
+            # VIEWER vede solo i suoi conti autorizzati (e mai i conti Owner o conti riservati al Manager)
             autorizzati = st.session_state.get("conti_autorizzati", [])
-            tutti = [c for c in tutti if c in autorizzati and c not in owner_accounts]
-    ordine_conti = {"DANY_DEMO": 0, "BONGIOLO_DEMO": 1, "FIORDOK_DEMO": 2}
+            tutti = [c for c in tutti if c in autorizzati and c not in owner_accounts and c.upper() not in CONTI_SOLO_MANAGER]
+    ordine_conti = {
+        "DANY_DEMO": 0, "BONGIOLO_DEMO": 1, "FIORDOK_DEMO": 2,
+        "DANY_REALE": 3, "FIORDOK_REALE": 4,
+    }
     tutti.sort(key=lambda c: (ordine_conti.get(c.upper(), 99), c.upper()))
     return tutti
 
@@ -591,7 +602,8 @@ def riavvia_deployment_motore(nome_conto):
         "DANY_DEMO": "macchinetta-motore-dany",
         "DANY_REALE": "macchinetta-motore-dany",
         "BONGIOLO_DEMO": "macchinetta-motore-bongiolo",
-        "FIORDOK_DEMO": "macchinetta-motore-fiordok"
+        "FIORDOK_DEMO": "macchinetta-motore-fiordok",
+        "FIORDOK_REALE": "macchinetta-motore-fiordok-reale"
     }
     dep_name = mappa_deployments.get(conto_upper)
     if not dep_name:
@@ -2553,6 +2565,7 @@ if not st.session_state.logged_in:
                     st.session_state.ruolo = res.get("ruolo", "VIEWER")
                     st.session_state.conti_autorizzati = res.get("conti_autorizzati", [])
                     st.session_state.tutti_i_conti = res.get("tutti_i_conti", False)
+                    st.session_state.nascondi_fiordok_reale = bool(res.get("nascondi_fiordok_reale", False))
                     st.rerun()
                 elif new_pw == "init":
                     st.error("La nuova password non può essere 'init'.")
@@ -2590,6 +2603,7 @@ if not st.session_state.logged_in:
                         st.session_state.ruolo = res.get("ruolo", "VIEWER")
                         st.session_state.conti_autorizzati = res.get("conti_autorizzati", [])
                         st.session_state.tutti_i_conti = res.get("tutti_i_conti", False)
+                        st.session_state.nascondi_fiordok_reale = bool(res.get("nascondi_fiordok_reale", False))
                         st.rerun()
                 else:
                     st.error("Credenziali errate")
@@ -2748,6 +2762,7 @@ else:
         st.markdown("<div style='margin-bottom: 10px;'></div>", unsafe_allow_html=True)
         if st.button("🚪 Logout", key="btn_logout_side", use_container_width=True):
             st.session_state.logged_in = False
+            st.session_state.pop("nascondi_fiordok_reale", None)
             st.rerun()
             
         # --- AGGIUNTA MARGINE E DRAWDOWN IN SIDEBAR (LIVE) ---
@@ -7092,7 +7107,7 @@ else:
             st.write("Solo il Manager ha accesso a questa sezione. Qui puoi gestire gli account Manager, Viewer e i clienti esterni **Owner**.")
             
             owner_accounts = auth_manager.get_owner_accounts()
-            cartelle_ordinarie = [c for c in os.listdir() if os.path.isdir(c) and (c.endswith("_DEMO") or c.endswith("_REALE")) and c not in owner_accounts]
+            cartelle_ordinarie = [c for c in os.listdir() if os.path.isdir(c) and (c.endswith("_DEMO") or c.endswith("_REALE")) and c not in owner_accounts and c.upper() not in CONTI_SOLO_MANAGER]
 
             with st.expander("➕ Aggiungi Nuovo Utente", expanded=False):
                 n_ruolo = st.selectbox("Ruolo da Creare", ["OWNER", "VIEWER", "MANAGER"], key="nuovo_ruolo_select")
@@ -7179,7 +7194,7 @@ else:
                 st.caption("Inserisci le credenziali API IG per attivare un nuovo conto (es. **DANY_REALE**). Verrà creata la cartella protetta con la configurazione operativa.")
                 
                 utenti_opt = ["Nessuno (Istituzionale)"] + list(auth_manager.get_tutti_utenti().keys())
-                idx_sel = utenti_opt.index("Daniele") if "Daniele" in utenti_opt else 0
+                idx_sel = 0
                 
                 col_nc1, col_nc2 = st.columns(2)
                 with col_nc1:
@@ -7238,7 +7253,7 @@ else:
             st.markdown("### Elenco Utenti")
             utenti = auth_manager.get_tutti_utenti()
             tutti_i_folders = [c for c in os.listdir() if os.path.isdir(c) and (c.endswith("_DEMO") or c.endswith("_REALE"))]
-            cartelle_ordinarie = [c for c in tutti_i_folders if c not in owner_accounts]
+            cartelle_ordinarie = [c for c in tutti_i_folders if c not in owner_accounts and c.upper() not in CONTI_SOLO_MANAGER]
             
             for u, d in utenti.items():
                 ruolo_u = d.get('ruolo', 'VIEWER')
@@ -7375,8 +7390,22 @@ else:
                                     
                     else:
                         # MANAGER
-                        st.markdown(f"**👤 {u}** | Ruolo: :red-background[**MANAGER**]")
-                        st.caption("Supervisione globale su tutti i conti aziendali/istituzionali.")
+                        col_mgr_hdr, col_mgr_flag = st.columns([2.2, 1.8], vertical_alignment="center")
+                        with col_mgr_hdr:
+                            st.markdown(f"**👤 {u}** | Ruolo: :red-background[**MANAGER**]")
+                            st.caption("Supervisione globale su tutti i conti aziendali/istituzionali.")
+                        with col_mgr_flag:
+                            val_hide_init = bool(d.get("nascondi_fiordok_reale", False))
+                            new_hide = st.checkbox(
+                                "🙈 Nascondi FIORDOK_REALE in sidebar",
+                                value=val_hide_init,
+                                key=f"chk_hide_fiordok_reale_{u}",
+                            )
+                            if new_hide != val_hide_init:
+                                auth_manager.aggiorna_nascondi_fiordok_reale(u, new_hide)
+                                if st.session_state.get("user") == u:
+                                    st.session_state.nascondi_fiordok_reale = new_hide
+                                st.rerun()
                         col1, col2, col3 = st.columns([1, 1, 1])
                         with col1:
                             with st.popover("✏️ Modifica Nick", use_container_width=True):
