@@ -5292,11 +5292,12 @@ else:
                         incr_rows.append({**inc, "pnl_eur": inc_pnl})
 
                     pnl_inc_real = float(camp.get("pnl_realizzato_inc_eur", 0) or 0)
-                    pnl_tot_camp = round(pnl_core_eur + pnl_inc_float, 2)
+                    pnl_tot_live_camp = round(pnl_core_eur + pnl_inc_float, 2)
+                    pnl_tot_camp = round(pnl_core_eur + pnl_inc_float + pnl_inc_real, 2)
                     marg_camp = calcola_margine_ombra(camp, CONFIG_STRUMENTI)
 
                     tot_margine_ombra += marg_camp
-                    tot_pnl_live_ombra += pnl_tot_camp
+                    tot_pnl_live_ombra += pnl_tot_live_camp
 
                     dettagli_attive[oid] = {
                         "live_px": live_px,
@@ -5392,15 +5393,19 @@ else:
                             elif camp.get("signal_candle_tk_active") and camp.get("signal_stop_price_tk") is not None:
                                 sig_badge = f"<div style='font-size:0.70rem; color:#FBBF24;'>🔔 Stop TK Incr: {float(camp['signal_stop_price_tk']):.{dec}f}</div>"
 
+                            incr_chiusi = list(camp.get("incrementi_chiusi", []))
                             sub_pnl_html = ""
-                            if incr_rows:
+                            if incr_rows or pnl_inc_rl != 0 or incr_chiusi:
+                                parti_sub = []
                                 c_sub_col = "#00E676" if pnl_core > 0 else ("#FA8072" if pnl_core < 0 else "#9CA3AF")
-                                i_sub_col = "#00E676" if pnl_inc_fl > 0 else ("#FA8072" if pnl_inc_fl < 0 else "#9CA3AF")
-                                sub_pnl_html = (
-                                    f"<div style='font-size:0.72rem; color:#9CA3AF; font-weight:normal;'>"
-                                    f"Core: <span style='color:{c_sub_col}; font-weight:normal;'>{'+' if pnl_core > 0 else ''}{formatta_eur(pnl_core)} €</span> | "
-                                    f"Incr: <span style='color:{i_sub_col}; font-weight:normal;'>{'+' if pnl_inc_fl > 0 else ''}{formatta_eur(pnl_inc_fl)} €</span></div>"
-                                )
+                                parti_sub.append(f"Core: <span style='color:{c_sub_col}; font-weight:normal;'>{'+' if pnl_core > 0 else ''}{formatta_eur(pnl_core)} €</span>")
+                                if incr_rows:
+                                    i_sub_col = "#00E676" if pnl_inc_fl > 0 else ("#FA8072" if pnl_inc_fl < 0 else "#9CA3AF")
+                                    parti_sub.append(f"Incr: <span style='color:{i_sub_col}; font-weight:normal;'>{'+' if pnl_inc_fl > 0 else ''}{formatta_eur(pnl_inc_fl)} €</span>")
+                                if pnl_inc_rl != 0 or incr_chiusi:
+                                    r_sub_col = "#00E676" if pnl_inc_rl > 0 else ("#FA8072" if pnl_inc_rl < 0 else "#9CA3AF")
+                                    parti_sub.append(f"Chiusi ({len(incr_chiusi)}): <span style='color:{r_sub_col}; font-weight:normal;'>{'+' if pnl_inc_rl > 0 else ''}{formatta_eur(pnl_inc_rl)} €</span>")
+                                sub_pnl_html = f"<div style='font-size:0.72rem; color:#9CA3AF; font-weight:normal;'>{' | '.join(parti_sub)}</div>"
 
                             with st.container(border=True):
                                 rc1, rc2, rc3, rc4, rc5, rc6, rc7, rc8 = st.columns(
@@ -5460,6 +5465,19 @@ else:
                                                     st.caption(
                                                         f"• {r.get('size', 0):g}c @ {float(r.get('entry', 0)):.{dec}f} | "
                                                         f"{'+' if r['pnl_eur'] > 0 else ''}{formatta_eur(r['pnl_eur'])} € {be_s} {sl_s}"
+                                                    )
+                                            if incr_chiusi or pnl_inc_rl != 0:
+                                                r_tot_s = f"{'+' if pnl_inc_rl > 0 else ''}{formatta_eur(pnl_inc_rl)} €"
+                                                st.markdown(f"**Incrementi Chiusi ({len(incr_chiusi)}) — Tot: {r_tot_s}:**")
+                                                for rc_i in reversed(incr_chiusi[-10:]):
+                                                    p_en = rc_i.get("entry")
+                                                    p_cl = rc_i.get("close")
+                                                    px_rng = f"{float(p_en):.{dec}f} -> " if p_en is not None else "@ "
+                                                    px_rng += f"{float(p_cl):.{dec}f}" if p_cl is not None else "-"
+                                                    p_rc = float(rc_i.get("pnl_eur", 0) or 0)
+                                                    st.caption(
+                                                        f"• {rc_i.get('size', 0):g}c {px_rng} | "
+                                                        f"{'+' if p_rc > 0 else ''}{formatta_eur(p_rc)} € ({rc_i.get('motivo', '')})"
                                                     )
                                             st.markdown("**Ultimi Eventi:**")
                                             for r_log in reversed(camp.get("storico", [])[-10:]):

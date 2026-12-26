@@ -2321,6 +2321,8 @@ def processa_eventi_ombra(oid, camp, engine, events, prezzi_live, dec, tf):
     core_pnl_eur = 0.0
     core_close_px = None
     rev_reason = ""
+    cleared_ev = next((e for e in (events or []) if e.get("type") == "increments_cleared" and e.get("reason")), None)
+    cleared_reason = cleared_ev.get("reason", "") if cleared_ev else ""
 
     for ev in (events or []):
         tipo = ev.get("type")
@@ -2344,7 +2346,7 @@ def processa_eventi_ombra(oid, camp, engine, events, prezzi_live, dec, tf):
             close_px = ev.get("price") or ev.get("exit_price") or prezzi_live.get(nome)
             px_str = f" @ {float(close_px):.{dec}f}" if isinstance(close_px, (int, float)) else ""
             sz_i = ev.get("size", "")
-            r_inc = ev.get("reason", "")
+            r_inc = ev.get("reason", "") or cleared_reason
             if tipo == "tp_increment":
                 tag = f"🎯 Ombra TP Incr (+{ev.get('tp_pips', 0)}p)"
             elif r_inc == "bancomat":
@@ -2355,8 +2357,35 @@ def processa_eventi_ombra(oid, camp, engine, events, prezzi_live, dec, tf):
                 tag = "🛡️ Ombra BE Incr"
             elif r_inc == "trailing_increment":
                 tag = "🎯 Ombra Trail Incr"
+            elif "break_min" in r_inc:
+                tag = "🛑 Ombra Stop TK21 (Break Min -5p)"
+            elif "break_max" in r_inc:
+                tag = "🛑 Ombra Stop TK21 (Break Max +5p)"
+            elif "live_stop_tk" in r_inc:
+                tag = "🛑 Ombra Paracadute TK21"
             else:
                 tag = "🛑 Ombra Close Incr"
+
+            t_inc = ev.get("ticket")
+            entry_inc = None
+            for p_cl in reversed(getattr(engine.pm, "closed_positions", []) or []):
+                if t_inc and getattr(p_cl, "ticket", None) == t_inc:
+                    entry_inc = getattr(p_cl, "entry_price", None)
+                    break
+
+            inc_chiusi = list(camp.get("incrementi_chiusi", []))
+            inc_chiusi.append({
+                "ticket": t_inc,
+                "direction": ev.get("direction", camp.get("direzione", "LONG")),
+                "size": float(sz_i) if sz_i != "" else 0.0,
+                "entry": float(entry_inc) if entry_inc is not None else None,
+                "close": float(close_px) if isinstance(close_px, (int, float)) else None,
+                "pnl_eur": pnl_eur,
+                "motivo": tag,
+                "ora": ora_str,
+            })
+            camp["incrementi_chiusi"] = inc_chiusi[-50:]
+
             msg = f"{tag} ({sz_i}){px_str} [{pnl_eur:+.2f} €]"
             storico.append(f"[{ora_str}] {msg}")
             print_log(nome, f"[OMBRA {tf_label}] {msg}")
@@ -2393,6 +2422,22 @@ def processa_eventi_ombra(oid, camp, engine, events, prezzi_live, dec, tf):
     return (core_closed_ev is not None), core_close_px, rev_reason, core_pnl_eur
 
 
+def _raw_candele_to_objs(raw_list):
+    """Converte una lista di candele IG raw in oggetti Candle validi."""
+    objs = []
+    for rc in (raw_list or []):
+        try:
+            o_s = (float(rc["openPrice"]["bid"]) + float(rc["openPrice"]["ask"])) / 2.0
+            h_s = (float(rc["highPrice"]["bid"]) + float(rc["highPrice"]["ask"])) / 2.0
+            l_s = (float(rc["lowPrice"]["bid"]) + float(rc["lowPrice"]["ask"])) / 2.0
+            cl_s = (float(rc["closePrice"]["bid"]) + float(rc["closePrice"]["ask"])) / 2.0
+            if all(0 < v < 1e8 for v in (o_s, h_s, l_s, cl_s)):
+                objs.append(Candle(o_s, h_s, l_s, cl_s))
+        except Exception:
+            pass
+    return objs
+
+
 def esegui_ciclo_ombra(prezzi_live, candele_appena_chiuse):
     """Gestisce tutte le campagne Trend Ombra attive sui conti DEMO a zero chiamate IG."""
     if "_REALE" in NOME_CONTO.upper():
@@ -2409,6 +2454,7 @@ def esegui_ciclo_ombra(prezzi_live, candele_appena_chiuse):
         return
 
     in_rollover = is_rollover_active()
+    in_weekend = is_weekend_active()
 
     for oid, camp in list(attive.items()):
         nome = camp.get("nome", "")
@@ -2498,16 +2544,7 @@ def esegui_ciclo_ombra(prezzi_live, candele_appena_chiuse):
         if not engine.candles:
             c_loc = carica_candele_locali(nome, tf)
             if c_loc:
-                c_objs = []
-                for rc in c_loc[-100:]:
-                    try:
-                        o_p = (float(rc["openPrice"]["bid"]) + float(rc["openPrice"]["ask"])) / 2.0
-                        h_p = (float(rc["highPrice"]["bid"]) + float(rc["highPrice"]["ask"])) / 2.0
-                        l_p = (float(rc["lowPrice"]["bid"]) + float(rc["lowPrice"]["ask"])) / 2.0
-                        cl_p = (float(rc["closePrice"]["bid"]) + float(rc["closePrice"]["ask"])) / 2.0
-                        c_objs.append(Candle(o_p, h_p, l_p, cl_p))
-                    except Exception:
-                        pass
+                c_objs = _raw_candele_to_objs(c_loc[-100:])
                 if c_objs:
                     engine.seed_history(c_objs)
                     if engine.current_tk is None:
@@ -2531,7 +2568,7 @@ def esegui_ciclo_ombra(prezzi_live, candele_appena_chiuse):
         live_px = prezzi_live.get(nome)
 
         # FASE 1: Controlli live intracandela (Paracadute KJ55 / TK21, Candela Segnale, TP/BE/Trail incrementi)
-        if live_px is not None and not in_rollover and engine.current_tk is not None and engine.current_kj is not None:
+        if live_px is not None and not in_rollover and not in_weekend and engine.current_tk is not None and engine.current_kj is not None:
             prev_inc_state = [(p.be_active, p.sl_price) for p in engine.pm.increments]
             ev_live = engine.check_live_stops(float(live_px))
             new_inc_state = [(p.be_active, p.sl_price) for p in engine.pm.increments]
@@ -2549,21 +2586,26 @@ def esegui_ciclo_ombra(prezzi_live, candele_appena_chiuse):
                     OMBRA_ENGINES.pop(oid, None)
                     continue
 
-        # FASE 2: Chiusura candela del Timeframe configurato
+        # FASE 2: Chiusura candela del Timeframe configurato (allineata 1:1 al motore Reale/Demo)
         c_key = (nome, tf)
         closed_c = candele_appena_chiuse.get(c_key) if candele_appena_chiuse else None
-        if closed_c and not in_rollover:
+        if closed_c and not in_rollover and not in_weekend:
             c_time = str(closed_c.get("snapshotTime", ""))
             if c_time and c_time != camp.get("last_candle_time", ""):
                 try:
+                    c_loc_cur = carica_candele_locali(nome, tf)
+                    if c_loc_cur and len(c_loc_cur) > 1:
+                        storic_c = _raw_candele_to_objs(c_loc_cur[:-1][-100:])
+                        if storic_c:
+                            engine.seed_history(storic_c)
+
                     o_p = (float(closed_c["openPrice"]["bid"]) + float(closed_c["openPrice"]["ask"])) / 2.0
                     h_p = (float(closed_c["highPrice"]["bid"]) + float(closed_c["highPrice"]["ask"])) / 2.0
                     l_p = (float(closed_c["lowPrice"]["bid"]) + float(closed_c["lowPrice"]["ask"])) / 2.0
                     cl_p = (float(closed_c["closePrice"]["bid"]) + float(closed_c["closePrice"]["ask"])) / 2.0
                     c_obj = Candle(o_p, h_p, l_p, cl_p)
                     camp["last_candle_time"] = c_time
-                    next_open = float(live_px) if live_px is not None else cl_p
-                    ev_close = engine.on_candle_close(c_obj, next_open_price=next_open)
+                    ev_close = engine.on_candle_close(c_obj, next_open_price=cl_p)
                     closed_core, close_px, rev_reason, core_pnl_eur = processa_eventi_ombra(oid, camp, engine, ev_close, prezzi_live, dec, tf)
                     changed = True
                     if closed_core:
@@ -3260,18 +3302,8 @@ def esegui_ciclo_trend():
             continue
 
         # Seed dello storico (tutte le candele chiuse TRANNE l'ultima se è fine candela appena chiusa)
-        storic_candles = []
         subset = candele_locali[:-1] if (is_candle_just_closed and len(candele_locali) > 1) else candele_locali
-        for pr in subset: 
-            try:
-                bid_o, ask_o = pr['openPrice']['bid'], pr['openPrice']['ask']
-                bid_h, ask_h = pr['highPrice']['bid'], pr['highPrice']['ask']
-                bid_l, ask_l = pr['lowPrice']['bid'], pr['lowPrice']['ask']
-                bid_c, ask_c = pr['closePrice']['bid'], pr['closePrice']['ask']
-                if all(v is not None and 0 < v < 1e8 for v in [bid_o, ask_o, bid_h, ask_h, bid_l, ask_l, bid_c, ask_c]):
-                    c = Candle((bid_o+ask_o)/2, (bid_h+ask_h)/2, (bid_l+ask_l)/2, (bid_c+ask_c)/2)
-                    storic_candles.append(c)
-            except Exception: pass
+        storic_candles = _raw_candele_to_objs(subset)
             
         engine.seed_history(storic_candles)
         

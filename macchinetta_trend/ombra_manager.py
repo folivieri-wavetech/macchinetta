@@ -238,6 +238,7 @@ def _costruisci_campagna_ombra(
             }
         ],
         "posizioni_incr": [],
+        "incrementi_chiusi": [],
         "pnl_realizzato_inc_eur": 0.0,
         "trailing_sl_incr": None,
         "trailing_sl_core": None,
@@ -404,6 +405,7 @@ def chiudi_ombra_su_storico(
         "pnl_core_eur": pnl_core_eur,
         "pnl_inc_eur": pnl_inc_tot_eur,
         "pnl_totale_eur": pnl_totale_eur,
+        "incrementi_chiusi": list(campagna.get("incrementi_chiusi", []))[-50:],
         "storico": storico[-50:]
     }
     data["chiuse"].insert(0, record_chiuso)
