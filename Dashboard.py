@@ -5462,10 +5462,12 @@ else:
                 sub_om_pf, sub_om_ins, sub_om_mod, sub_om_del = st.tabs(["💼 Pfoglio", "➕ Inserimento", "✏️ Modifica", "🗑️ Cancella"])
 
                 with sub_om_pf:
+                    tot_pnl_totale_ombra = round(tot_pnl_live_ombra + tot_pnl_cumulato, 2)
                     col_kpi_live = "#00E676" if tot_pnl_live_ombra > 0 else ("#FA8072" if tot_pnl_live_ombra < 0 else "#9CA3AF")
                     col_kpi_cumulato = "#00E676" if tot_pnl_cumulato > 0 else ("#FA8072" if tot_pnl_cumulato < 0 else "#9CA3AF")
+                    col_kpi_totale = "#00E676" if tot_pnl_totale_ombra > 0 else ("#FA8072" if tot_pnl_totale_ombra < 0 else "#9CA3AF")
 
-                    k1, k2, k3, k4 = st.columns(4)
+                    k1, k2, k3, k4, k5 = st.columns(5)
                     with k1:
                         st.markdown(
                             f"<div style='text-align:center;'>"
@@ -5490,7 +5492,7 @@ else:
                     with k3:
                         st.markdown(
                             f"<div style='text-align:center;'>"
-                            f"<div style='font-size:0.74rem; color:#9CA3AF; margin-bottom:2px;'>💹 P/L Ombra Live</div>"
+                            f"<div style='font-size:0.74rem; color:#9CA3AF; margin-bottom:2px;'>💹 P/L Live</div>"
                             f"<div style='font-size:1.15rem; font-weight:600; color:{col_kpi_live};'>{'+' if tot_pnl_live_ombra > 0 else ''}{formatta_eur(tot_pnl_live_ombra)} €</div>"
                             f"</div>",
                             unsafe_allow_html=True,
@@ -5500,6 +5502,14 @@ else:
                             f"<div style='text-align:center;'>"
                             f"<div style='font-size:0.74rem; color:#9CA3AF; margin-bottom:2px;'>📜 P/L Cumulato</div>"
                             f"<div style='font-size:1.15rem; font-weight:600; color:{col_kpi_cumulato};'>{'+' if tot_pnl_cumulato > 0 else ''}{formatta_eur(tot_pnl_cumulato)} €</div>"
+                            f"</div>",
+                            unsafe_allow_html=True,
+                        )
+                    with k5:
+                        st.markdown(
+                            f"<div style='text-align:center;'>"
+                            f"<div style='font-size:0.74rem; color:#9CA3AF; margin-bottom:2px;'>💰 P/L Totale</div>"
+                            f"<div style='font-size:1.15rem; font-weight:600; color:{col_kpi_totale};'>{'+' if tot_pnl_totale_ombra > 0 else ''}{formatta_eur(tot_pnl_totale_ombra)} €</div>"
                             f"</div>",
                             unsafe_allow_html=True,
                         )
