@@ -221,11 +221,20 @@ class CoreEngine:
             atr_w = (atr_w * (periods - 1) + tr) / float(periods)
         return atr_w / pip_val
 
-    def _get_stop_params_pips(self):
-        """Restituisce (sl_core_pips, sl_incr_pips, signal_buf_pips) secondo TF e ATR21."""
+    def _get_atr21_effective_pips(self):
+        """Restituisce l'ATR21 in pip da config o dalle candele caricate."""
         atr_pips = self.config.get("atr21_pips")
         if atr_pips is None:
             atr_pips = self._calculate_atr21_pips()
+        try:
+            v = float(atr_pips)
+            return v if v > 0 else None
+        except (TypeError, ValueError):
+            return None
+
+    def _get_stop_params_pips(self):
+        """Restituisce (sl_core_pips, sl_incr_pips, signal_buf_pips) secondo TF e ATR21."""
+        atr_pips = self._get_atr21_effective_pips()
         p_def, s_def = calcola_parametri_stop_tf(self.config.get("timeframe", "HOUR"), atr_pips)
         sl_core = self.config.get("sl_core_paracadute_pips")
         sl_incr = self.config.get("sl_incr_paracadute_pips")
@@ -235,6 +244,40 @@ class CoreEngine:
             p_def if sl_incr is None else sl_incr,
             s_def if sig_buf is None else sig_buf,
         )
+
+    def _get_anti_frullo_params_pips(self, sl_core_pips):
+        """
+        Restituisce (max_cap_pips, max_shift_pips, max_kj_dist_pips, brk_max_dist_pips, max_flat_candles)
+        calibrati su ATR21 con tetti rigidi (max 50p) anti-SL chilometrici per H1/H4/D1.
+        """
+        tf_val = str(self.config.get("timeframe", "HOUR")).upper()
+        atr_v = self._get_atr21_effective_pips()
+        is_h4 = ("HOUR_4" in tf_val or "H4" in tf_val)
+        is_d1 = ("DAY" in tf_val or "D1" in tf_val or tf_val == "D")
+
+        if is_d1:
+            atr_eff = atr_v if atr_v is not None else 60.0
+            max_cap = max(float(sl_core_pips) + 4.0, min(46.0, 1.5 * atr_eff))
+            max_shift = max(55.0, 2.5 * float(sl_core_pips))
+            max_kj_dist = max(30.0, min(50.0, round(1.5 * atr_eff, 1))) if atr_v is not None else 45.0
+            brk_max_dist = min(50.0, max_cap + 4.0) if max_cap <= 46.0 else (max_cap + 4.0)
+            max_flat = 5
+        elif is_h4:
+            atr_eff = atr_v if atr_v is not None else 28.0
+            max_cap = max(float(sl_core_pips) + 4.0, min(40.0, 1.5 * atr_eff))
+            max_shift = max(45.0, 2.5 * float(sl_core_pips))
+            max_kj_dist = max(25.0, min(40.0, round(1.5 * atr_eff, 1))) if atr_v is not None else 35.0
+            brk_max_dist = min(50.0, max(35.0, max_cap + 6.0))
+            max_flat = 12
+        else:
+            atr_eff = atr_v if atr_v is not None else 14.0
+            max_cap = min(28.0, max(16.0, 1.5 * atr_eff))
+            max_shift = max(40.0, 2.5 * float(sl_core_pips))
+            max_kj_dist = max(20.0, min(30.0, round(1.5 * atr_eff, 1))) if atr_v is not None else 30.0
+            brk_max_dist = min(40.0, max(30.0, max_cap + 6.0))
+            max_flat = 24
+
+        return max_cap, max_shift, max_kj_dist, brk_max_dist, max_flat
 
     def _get_core_switch_threshold_pips(self):
         """Restituisce la soglia di distanza KJ-TK in pip per attivare lo switch Core su TK: H1=40, H4=70, Daily=100."""
@@ -581,16 +624,17 @@ class CoreEngine:
 
             pip_val = self.config.get("pip_value") or 0.0001
             sl_core_pips, _, sig_buf_pips = self._get_stop_params_pips()
+            _, max_shift_pips, dyn_max_kj_pips, brk_max_dist_pips, max_flat_candles = self._get_anti_frullo_params_pips(sl_core_pips)
 
-            # Decadimento automatico box obsoleto se KJ esce dalla Box, si sposta oltre soglia o passano 24 candele FLAT
+            # Decadimento automatico box obsoleto se KJ esce dalla Box, si sposta oltre soglia o passano N candele FLAT
             if self.af_level >= 1:
                 self.af_flat_candles += 1
-                max_shift = max(40.0, 2.5 * float(sl_core_pips)) * pip_val
+                max_shift = max_shift_pips * pip_val
                 kj_out_of_box = (
                     self.af_level == 2
                     and ((self.af_box_high is not None and kj > (self.af_box_high + 1e-9)) or (self.af_box_low is not None and kj < (self.af_box_low - 1e-9)))
                 )
-                if kj_out_of_box or (self.af_box_kj_ref is not None and abs(kj - self.af_box_kj_ref) > max_shift) or self.af_flat_candles > 24:
+                if kj_out_of_box or (self.af_box_kj_ref is not None and abs(kj - self.af_box_kj_ref) > max_shift) or self.af_flat_candles > max_flat_candles:
                     self.reset_anti_frullo()
 
             def _clean_sz(v):
@@ -629,7 +673,7 @@ class CoreEngine:
             # Livello 2: Modalita Box Breakout Anti-Frullo (zero ingressi dentro il laterale!)
             if self.af_level == 2 and self.af_box_low is not None and self.af_box_high is not None:
                 min_brk_body = max(3.0, float(sig_buf_pips) * 0.6) * pip_val
-                brk_max_dist = max(55.0, float(sl_core_pips) * 3.0) * pip_val
+                brk_max_dist = brk_max_dist_pips * pip_val
                 brk_long = (
                     c_close > self.af_box_high
                     and c_close > kj and c_close > tk
@@ -652,7 +696,8 @@ class CoreEngine:
             # Livello 0 (Normale) o Livello 1 (Sonda 25%)
             is_long_cond = c_close > kj and closed_candle.is_green()
             is_short_cond = c_close < kj and closed_candle.is_red()
-            max_dist = (self.config.get("max_kj_distance") or 30.0) * pip_val
+            cfg_max_d = self.config.get("max_kj_distance")
+            max_dist = (float(cfg_max_d) if cfg_max_d is not None else dyn_max_kj_pips) * pip_val
             max_delay = self.config.get("max_entry_delay") or 5
 
             if is_long_cond:
@@ -690,9 +735,10 @@ class CoreEngine:
             self.reset_anti_frullo()
             return
 
+        max_cap_pips, _, _, _, _ = self._get_anti_frullo_params_pips(sl_core_pips)
         min_half = max(12.0, float(sl_core_pips)) * pip_val
-        max_cap = max(35.0, 2.2 * float(sl_core_pips)) * pip_val
-        recent = self.candles[-6:] if self.candles else []
+        max_cap = max_cap_pips * pip_val
+        recent = self.candles[-4:] if self.candles else []
         hi_vals = [c.high for c in recent] + [float(stop_price), float(ref_core) + min_half]
         lo_vals = [c.low for c in recent] + [float(stop_price), float(ref_core) - min_half]
         cand_hi = min(max(hi_vals), float(ref_core) + max_cap)

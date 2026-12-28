@@ -1931,7 +1931,7 @@ def processa_eventi_engine(nome, engine, events, epic, valuta, size_i, headers, 
             prev_lvl = int(dati.get("af_level", 0) or 0)
             if prev_lvl >= 1 and af_cur["af_level"] == 0:
                 ora_af = now_it().strftime("%d/%m %H:%M:%S")
-                msg_decad = "📦 Anti-Frullo: Box sbloccato (KJ fuori Box, spostata oltre soglia o 24 candele FLAT) -> ritorno a Livello 0 normale."
+                msg_decad = "📦 Anti-Frullo: Box sbloccato (KJ fuori Box, spostata oltre soglia o limite candele FLAT) -> ritorno a Livello 0 normale."
                 print_log(nome, msg_decad)
                 storico_af = list(dati.get("storico_wip_trend", []))
                 storico_af.append(f"[{ora_af}] {msg_decad}")
@@ -3096,7 +3096,7 @@ def esegui_ciclo_trend():
                 "kj_periods": 55,
                 "min_body": min_body,
                 "pip_value": CONFIG_STRUMENTI[nome]["moltiplicatore"],
-                "max_kj_distance": 30.0,
+                "max_kj_distance": None,
                 "max_entry_delay": 5,
                 "auto_restart": auto_restart,
                 "incrementi_attivi": incrementi_attivi,
@@ -3127,7 +3127,7 @@ def esegui_ciclo_trend():
             stato_motore.motori[nome].config["timeframe"] = tf
             stato_motore.motori[nome].config["min_body"] = min_body
             stato_motore.motori[nome].config["pip_value"] = CONFIG_STRUMENTI[nome]["moltiplicatore"]
-            stato_motore.motori[nome].config["max_kj_distance"] = 30.0
+            stato_motore.motori[nome].config["max_kj_distance"] = None
             stato_motore.motori[nome].config["auto_restart"] = auto_restart
             stato_motore.motori[nome].config["incrementi_attivi"] = incrementi_attivi
             stato_motore.motori[nome].config["atr21_pips"] = atr21_val
