@@ -5469,7 +5469,9 @@ else:
                 tot_pnl_inc_realizzate_attive = sum(float(det.get("pnl_inc_real_eur", 0) or 0) for det in dettagli_attive.values())
                 tot_pnl_cumulato = round(tot_pnl_storico_chiuse + tot_pnl_inc_realizzate_attive, 2)
 
-                sub_om_pf, sub_om_ins, sub_om_mod, sub_om_del = st.tabs(["💼 Pfoglio", "➕ Inserimento", "✏️ Modifica", "🗑️ Cancella"])
+                sub_om_pf, sub_om_ins, sub_om_mod, sub_om_del, sub_om_reset = st.tabs([
+                    "💼 Pfoglio", "➕ Inserimento", "✏️ Modifica", "🗑️ Cancella", "🧨 Azzera Database"
+                ])
 
                 with sub_om_pf:
                     tot_pnl_totale_ombra = round(tot_pnl_live_ombra + tot_pnl_cumulato, 2)
@@ -5486,11 +5488,6 @@ else:
                             f"</div>",
                             unsafe_allow_html=True,
                         )
-                        with st.popover("🗑️ Azzera Database", use_container_width=True):
-                            st.markdown("<div style='font-size:0.82rem; margin-bottom:8px;'>⚠️ Vuoi azzerare <b>tutto</b> il database Ombra (campagne attive, incrementi e storico)?</div>", unsafe_allow_html=True)
-                            if st.button("Conferma Reset Totale", key=f"btn_reset_all_ombra_{conto_selezionato}", type="primary", use_container_width=True, disabled=(not is_operativo)):
-                                azzera_database_ombra(conto_selezionato)
-                                st.rerun()
                     with k2:
                         st.markdown(
                             f"<div style='text-align:center;'>"
@@ -6025,6 +6022,41 @@ else:
                                 ):
                                     st.session_state.pop(conf_key_del, None)
                                     st.rerun()
+
+                with sub_om_reset:
+                    st.caption(f"Azzera completamente il database Ombra di {conto_selezionato} (campagne attive, incrementi e storico). Nessun effetto su IG.")
+                    rst_conf_key = f"om_reset_confirm_{conto_selezionato}"
+                    if not st.session_state.get(rst_conf_key, False):
+                        if st.button(
+                            "🧨 Azzera Database",
+                            key=f"btn_reset_all_ombra_{conto_selezionato}",
+                            type="primary",
+                            disabled=(not is_operativo),
+                        ):
+                            st.session_state[rst_conf_key] = True
+                            st.rerun()
+                    else:
+                        st.warning(f"⚠️ Confermi di voler azzerare tutto il database Ombra di **{conto_selezionato}**?")
+                        cr1, cr2, _ = st.columns([1.4, 1.0, 3.0])
+                        with cr1:
+                            if st.button(
+                                "✅ Conferma Reset",
+                                key=f"btn_reset_all_ombra_conf_{conto_selezionato}",
+                                type="primary",
+                                use_container_width=True,
+                                disabled=(not is_operativo),
+                            ):
+                                azzera_database_ombra(conto_selezionato)
+                                st.session_state.pop(rst_conf_key, None)
+                                st.rerun()
+                        with cr2:
+                            if st.button(
+                                "✖️ Annulla",
+                                key=f"btn_reset_all_ombra_canc_{conto_selezionato}",
+                                use_container_width=True,
+                            ):
+                                st.session_state.pop(rst_conf_key, None)
+                                st.rerun()
 
             renderizza_tab_ombra()
 
