@@ -58,12 +58,32 @@ class Position:
 class PositionManager:
     def __init__(self):
         self.core_position = None
+        self.core_extra_positions = []
         self.increments = [] # Lista di istanze Position
         self.closed_positions = []
 
+    def get_all_core_positions(self):
+        """Restituisce tutte le leg attive della posizione Core (principale + eventuale integrazione Sonda)."""
+        res = [self.core_position] if self.core_position else []
+        res.extend(self.core_extra_positions)
+        return res
+
     def open_core(self, price, size, direction="LONG"):
+        self.core_extra_positions = []
         self.core_position = Position(price, size, "core", direction)
         return self.core_position
+
+    def add_core_leg(self, price, size, direction="LONG", ticket=None, opened_at=None):
+        """Aggiunge una leg alla Core esistente (es. integrazione da Sonda a Size Piena)."""
+        if self.core_position is None:
+            pos = self.open_core(price, size, direction)
+        else:
+            pos = Position(price, size, "core", direction)
+            self.core_extra_positions.append(pos)
+        pos.ticket = ticket
+        if opened_at is not None:
+            pos.opened_at = opened_at
+        return pos
 
     def open_increment(self, price, size=1, direction="LONG", ticket=None, highest_price=None, lowest_price=None, be_active=False, sl_price=None):
         pos = Position(price, size, "increment", direction)
@@ -76,7 +96,7 @@ class PositionManager:
         return pos
 
     def total_active_size(self):
-        core_size = self.core_position.size if self.core_position else 0
+        core_size = sum(p.size for p in self.get_all_core_positions())
         inc_size = sum(p.size for p in self.increments)
         return core_size + inc_size
 
@@ -123,11 +143,42 @@ class PositionManager:
         return events
         
     def close_core(self, current_price):
-        """Chiude la posizione Core principale."""
-        event = None
-        if self.core_position:
-            self.core_position.close(current_price)
-            self.closed_positions.append(self.core_position)
-            event = {"type": "core_closed", "pnl": self.core_position.pnl, "price": current_price, "direction": self.core_position.direction, "ticket": self.core_position.ticket, "size": self.core_position.size}
-            self.core_position = None
+        """Chiude la posizione Core principale ed eventuali leg aggiuntive da Sonda."""
+        legs = self.get_all_core_positions()
+        if not legs:
+            return None
+        tot_pnl = 0.0
+        tot_sz = 0.0
+        weighted_entry = 0.0
+        for lg in legs:
+            lg.close(current_price)
+            self.closed_positions.append(lg)
+            tot_pnl += float(lg.pnl or 0.0)
+            tot_sz += float(lg.size or 0.0)
+            if lg.entry_price and lg.entry_price > 0:
+                weighted_entry += float(lg.entry_price) * float(lg.size or 0.0)
+        main_leg = legs[0]
+        extra_legs = [
+            {
+                "ticket": lg.ticket,
+                "size": lg.size,
+                "direction": lg.direction,
+                "entry_price": lg.entry_price,
+                "pnl": lg.pnl,
+            }
+            for lg in legs[1:]
+        ]
+        event = {
+            "type": "core_closed",
+            "pnl": tot_pnl,
+            "price": current_price,
+            "direction": main_leg.direction,
+            "ticket": main_leg.ticket,
+            "size": tot_sz,
+            "main_size": main_leg.size,
+            "entry_price": (weighted_entry / tot_sz) if tot_sz > 0 else main_leg.entry_price,
+            "extra_legs": extra_legs,
+        }
+        self.core_position = None
+        self.core_extra_positions = []
         return event

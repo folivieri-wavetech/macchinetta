@@ -68,6 +68,7 @@ def is_weekend_active():
 from dotenv import dotenv_values
 import plotly.graph_objects as go
 import numpy as np
+from macchinetta_trend.core_engine import calcola_parametri_stop_tf
 
 # --- CONFIGURAZIONI CENTRALI ---
 FILE_MEMORIA = "memoria_parametri.json"
@@ -1603,6 +1604,16 @@ st.markdown("""
         }
         button[data-testid="stNumberInputStepUp"], button[data-testid="stNumberInputStepDown"] { display: flex !important; }
         div[data-testid="stNumberInputContainer"] { padding-left: 0.2rem !important; padding-right: 0.2rem !important; }
+
+        /* Checkbox Incrementi (Trend) verde erba (#00E676) quando spuntata */
+        div[data-testid="stCheckbox"] label[data-baseweb="checkbox"]:has(input[aria-label="Incrementi"]:checked) > span:first-of-type {
+            background-color: #00E676 !important;
+            border-color: #00E676 !important;
+            background-image: url("data:image/svg+xml,%3Csvg width='17' height='13' viewBox='0 0 17 13' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M6.50002 12.6L0.400024 6.60002L2.60002 4.40002L6.50002 8.40002L13.9 0.900024L16.1 3.10002L6.50002 12.6Z' fill='%230b1220'/%3E%3C/svg%3E") !important;
+        }
+        div[data-testid="stCheckbox"] label[data-baseweb="checkbox"]:has(input[aria-label="Incrementi"]:checked:focus-visible) > span:first-of-type {
+            box-shadow: 0 0 0 0.2rem rgba(0, 230, 118, 0.4) !important;
+        }
         
         /* Contenitore per Scrolling Orizzontale Fluido (Tabelle e Pannelli) */
         .table-responsive {
@@ -3163,6 +3174,33 @@ else:
             except Exception:
                 t_deals_acc = set()
 
+            try:
+                radar_pf_d, _ = carica_radar_trend_dash(conto_selezionato)
+            except Exception:
+                radar_pf_d = {}
+
+            def _get_stop_params_pf(nome_s, mem_s, tf_s):
+                atr_v = mem_s.get("current_atr21")
+                if atr_v is None and isinstance(radar_pf_d, dict):
+                    lbl_t = "H4" if ("HOUR_4" in str(tf_s) or "H4" in str(tf_s)) else ("D1" if ("DAY" in str(tf_s) or "D1" in str(tf_s)) else "H1")
+                    atr_v = radar_pf_d.get(nome_s, {}).get("timeframes", {}).get(lbl_t, {}).get("atr21")
+                return calcola_parametri_stop_tf(tf_s, atr_v)
+
+            def _calcola_sl_core_trend(dir_ig, ref_val_c, tr_sl_c, sig_act, sig_st, lbl_r, par_p, sig_buf_p, p_val, dec_c, af_entry_sl=None):
+                cands_c = []
+                if sig_act and sig_st is not None:
+                    cands_c.append((float(sig_st), f"Stop Candela Segnale {lbl_r}: {formatta_numero(sig_st, dec_c)} (Min/Max +- {sig_buf_p} pip)"))
+                elif tr_sl_c is not None:
+                    cands_c.append((float(tr_sl_c), f"Trailing SL Core: {formatta_numero(tr_sl_c, dec_c)}"))
+                elif ref_val_c is not None:
+                    sl_v = (float(ref_val_c) - (par_p * p_val)) if dir_ig == 'BUY' else (float(ref_val_c) + (par_p * p_val))
+                    cands_c.append((sl_v, f"Paracadute {lbl_r} ({lbl_r} +- {par_p} pip): {formatta_numero(sl_v, dec_c)}"))
+                if af_entry_sl is not None:
+                    cands_c.append((float(af_entry_sl), f"Paracadute Iniziale AF ({par_p} pip): {formatta_numero(af_entry_sl, dec_c)}"))
+                if not cands_c:
+                    return None, ""
+                return max(cands_c, key=lambda x: x[0]) if dir_ig == 'BUY' else min(cands_c, key=lambda x: x[0])
+
             gruppi_pos = {}
             for p in pos_data:
                 epic = p['market']['epic']
@@ -3269,20 +3307,35 @@ else:
                         except Exception:
                             pass
                     
+                    tf_m = mem_corrente.get(nome, {}).get("timeframe", "HOUR")
+                    par_p_m, sig_buf_m = _get_stop_params_pf(nome, mem_corrente.get(nome, {}), tf_m)
                     core_ref_m = mem_corrente.get(nome, {}).get("core_ref_line")
                     if not core_ref_m and kj_val is not None and tk_val is not None:
-                        tf_m = mem_corrente.get(nome, {}).get("timeframe", "HOUR")
                         soglia_m = 70 if ("HOUR_4" in tf_m or "H4" in tf_m) else (100 if ("DAY" in tf_m or "D1" in tf_m) else 40)
                         dist_m = abs(kj_val - tk_val) / mult
                         core_ref_m = "TK" if dist_m > (soglia_m - 1e-7) else "KJ"
                     else:
                         core_ref_m = core_ref_m or "KJ"
 
+                    ref_core_m_val = tk_val if core_ref_m == "TK" else kj_val
+                    lbl_ref_m = "TK21" if core_ref_m == "TK" else "KJ55"
+                    sl_core_m, title_core_m = _calcola_sl_core_trend(
+                        dir, ref_core_m_val,
+                        mem_corrente.get(nome, {}).get("trailing_sl_core"),
+                        mem_corrente.get(nome, {}).get("signal_candle_active", False),
+                        mem_corrente.get(nome, {}).get("signal_stop_price"),
+                        lbl_ref_m, par_p_m, sig_buf_m, mult, dec,
+                        af_entry_sl=mem_corrente.get(nome, {}).get("af_entry_stop_price")
+                    )
+                    sl_master_html = ""
+                    if len(posizioni) == 1 and sl_core_m is not None:
+                        sl_master_html = f"<br><span class='entry-date' style='font-size: 0.72rem; color: #b0b0b0;' title='{title_core_m}'>SL: {formatta_numero(sl_core_m, dec)}</span>"
+
                     if core_ref_m == "TK":
-                        lbl_kj = "<br><span class='entry-date' style='font-size: 0.75rem; color: #888;'>KJ</span>"
+                        lbl_kj = f"<br><span class='entry-date' style='font-size: 0.75rem; color: #888;'>KJ</span>{sl_master_html}"
                         lbl_tk = "<br><span class='entry-date' style='font-size: 0.75rem; color: #00BFFF; font-weight: bold;'>TK (Guida Core)</span>"
                     else:
-                        lbl_kj = "<br><span class='entry-date' style='font-size: 0.75rem; color: #FFD700; font-weight: bold;'>KJ (Guida Core)</span>"
+                        lbl_kj = f"<br><span class='entry-date' style='font-size: 0.75rem; color: #FFD700; font-weight: bold;'>KJ (Guida Core)</span>{sl_master_html}"
                         lbl_tk = "<br><span class='entry-date' style='font-size: 0.75rem; color: #888;'>TK</span>"
                     if kj_val is not None:
                         stop_str = f"<span style='color: #FFD700;' title='Kijun-sen (KJ)'>{formatta_numero(kj_val, dec)}</span>{lbl_kj}"
@@ -3391,7 +3444,11 @@ else:
                     if is_trend:
                         mem_strum = mem_corrente.get(nome, {})
                         s_core = float(mem_strum.get("size", 3))
-                        core_positions = [p for p in posizioni if abs(float(p['position']['size']) - s_core) < 0.001 or any(c.get("ticket") == p['position'].get("dealId") for c in mem_strum.get("posizioni_core", []))]
+                        core_tickets_pf = {str(c.get("ticket")).strip() for c in mem_strum.get("posizioni_core", []) if c.get("ticket")}
+                        if core_tickets_pf:
+                            core_positions = [p for p in posizioni if str(p['position'].get("dealId", "")).strip() in core_tickets_pf]
+                        else:
+                            core_positions = [p for p in posizioni if abs(float(p['position']['size']) - s_core) < 0.001]
                         other_positions = [p for p in posizioni if p not in core_positions]
                         other_positions.sort(key=lambda x: x['position'].get('createdDateUTC', ''))
                         posizioni_render = core_positions + other_positions
@@ -3429,6 +3486,7 @@ else:
                                 tf_val = mem_corrente.get(nome, {}).get("timeframe", "HOUR")
                                 tf_map = {"MINUTE_5": "M5", "MINUTE_10": "M10", "HOUR": "H1", "HOUR_4": "H4", "DAY": "D"}
                                 tf_str = tf_map.get(tf_val, tf_val)
+                                par_p_sub, sig_buf_sub = _get_stop_params_pf(nome, mem_corrente.get(nome, {}), tf_val)
 
                                 core_ref_line = mem_corrente.get(nome, {}).get("core_ref_line")
                                 if not core_ref_line and kj_val is not None and tk_val is not None:
@@ -3441,17 +3499,11 @@ else:
                                 ref_core_val = tk_val if core_ref_line == "TK" else kj_val
                                 lbl_ref = "TK21" if core_ref_line == "TK" else "KJ55"
 
-                                if signal_active and signal_stop is not None:
-                                    sl_core = signal_stop
-                                    title_core = f"Stop Candela Segnale {lbl_ref} (Min/Max +- 5 pip confermato)"
-                                elif trailing_sl_core is not None:
-                                    sl_core = trailing_sl_core
-                                    title_core = "Trailing SL Core"
-                                elif ref_core_val is not None:
-                                    sl_core = (ref_core_val - (10 * pip_val)) if dir == 'BUY' else (ref_core_val + (10 * pip_val))
-                                    title_core = f"Paracadute {lbl_ref} ({lbl_ref} +- 10 pip)"
-                                else:
-                                    sl_core = None
+                                sl_core, title_core = _calcola_sl_core_trend(
+                                    dir, ref_core_val, trailing_sl_core, signal_active, signal_stop,
+                                    lbl_ref, par_p_sub, sig_buf_sub, pip_val, dec,
+                                    af_entry_sl=mem_corrente.get(nome, {}).get("af_entry_stop_price")
+                                )
                                 
                                 if sl_core is not None:
                                     s_str = f"<span style='color: #b0b0b0;' title='{title_core}'>{formatta_numero(sl_core, dec)}</span>"
@@ -3474,14 +3526,15 @@ else:
                                 trailing_sl_incr = mem_strum.get("trailing_sl_incr")
                                 tk_val = mem_strum.get("current_tk")
                                 pip_val = c.get("moltiplicatore", 0.0001)
-                                tk_paracadute = (tk_val - (10 * pip_val)) if (tk_val is not None and dir == 'BUY') else ((tk_val + (10 * pip_val)) if tk_val is not None else None)
+                                par_p_inc, sig_buf_inc = _get_stop_params_pf(nome, mem_strum, mem_strum.get("timeframe", "HOUR"))
+                                tk_paracadute = (tk_val - (par_p_inc * pip_val)) if (tk_val is not None and dir == 'BUY') else ((tk_val + (par_p_inc * pip_val)) if tk_val is not None else None)
                                 candidati = []
                                 if tk_paracadute is not None:
-                                    candidati.append((tk_paracadute, "Paracadute TK (TK +- 10 pip)"))
+                                    candidati.append((tk_paracadute, f"Paracadute TK ({par_p_inc} pip): {formatta_numero(tk_paracadute, dec)}"))
                                 if inc_sl_mem is not None:
                                     candidati.append((inc_sl_mem, "Break-Even Incremento (+1 pip)"))
                                 if signal_tk_active and signal_tk_stop is not None:
-                                    candidati.append((signal_tk_stop, "Stop Candela Segnale TK (Min/Max +- 5 pip)"))
+                                    candidati.append((signal_tk_stop, f"Stop Candela Segnale TK (Min/Max +- {sig_buf_inc} pip): {formatta_numero(signal_tk_stop, dec)}"))
                                 
                                 if candidati:
                                     if dir == 'BUY':
@@ -3673,18 +3726,29 @@ else:
 
                 radar_data, _ = carica_radar_trend_dash(conto_selezionato)
 
+                _AF_RESET_FIELDS = {
+                    "af_level": 0, "af_box_low": None, "af_box_high": None,
+                    "af_box_kj_ref": None, "af_flat_candles": 0,
+                    "af_probe_active": False, "af_entry_stop_price": None,
+                }
+
                 def _cb_annulla_trigger(c_sel, n_strum):
                     st.session_state[f"trig_px_{c_sel}_{n_strum}"] = ""
 
-                def _cb_toggle_incrementi_trend(c_sel, n_strum):
-                    new_val = bool(st.session_state.get(f"inc_att_{c_sel}_{n_strum}", True))
+                def _cb_toggle_flag_trend(c_sel, n_strum, s_key, m_key, default_v=True):
+                    new_val = bool(st.session_state.get(s_key, default_v))
                     mem_fresh = carica_memoria_trend(c_sel)
                     entry = mem_fresh.get(n_strum)
                     if not isinstance(entry, dict):
                         entry = {}
                         mem_fresh[n_strum] = entry
-                    entry["incrementi_attivi"] = new_val
+                    entry[m_key] = new_val
+                    if m_key == "anti_frullo_attivo" and not new_val:
+                        entry.update(_AF_RESET_FIELDS)
                     salva_memoria_trend(c_sel, mem_fresh)
+
+                def _cb_toggle_incrementi_trend(c_sel, n_strum):
+                    _cb_toggle_flag_trend(c_sel, n_strum, f"inc_att_{c_sel}_{n_strum}", "incrementi_attivi", True)
 
                 def crea_riquadro_trend(nome, def_body=10, def_size=None, def_size_max=None, def_scala=None):
                     with st.container(border=True):
@@ -3703,6 +3767,7 @@ else:
                         scala_val = dati_salvati.get("scala", def_scala)
                         auto_restart = dati_salvati.get("auto_restart", False)
                         incrementi_attivi = bool(dati_salvati.get("incrementi_attivi", True))
+                        anti_frullo_attivo = bool(dati_salvati.get("anti_frullo_attivo", True))
                         tipo_strategia = dati_salvati.get("tipo_strategia", "TREND")
                         
                         tf_map = {"HOUR": "H1", "HOUR_4": "H4", "DAY": "D1"}
@@ -3717,29 +3782,35 @@ else:
                         current_kj = None
                         current_tk = None
                         tp_calc_trend = None
+                        atr21_badge = None
                         if radar_data and nome in radar_data:
                             tf_info = radar_data[nome].get("timeframes", {}).get(tf_badge, {})
                             current_kj = tf_info.get("kj")
                             current_tk = tf_info.get("tk")
                             tp_calc_trend = tf_info.get("tp")
+                            atr21_badge = tf_info.get("atr21")
                         
-                        if current_kj is None or current_tk is None or tp_calc_trend is None:
+                        if current_kj is None or current_tk is None or tp_calc_trend is None or atr21_badge is None:
                             candele_loc = carica_candele_locali_dash(conto_selezionato, nome, tf_selected, px_live=px_ref)
                             if current_kj is None:
                                 current_kj = calcola_kj55_da_candele_dash(candele_loc, periods=55)
                             if current_tk is None:
                                 current_tk = calcola_kj55_da_candele_dash(candele_loc, periods=21)
-                            if tp_calc_trend is None:
+                            if tp_calc_trend is None or atr21_badge is None:
                                 atr_tf = calcola_atr_da_candele_dash(candele_loc, periods=21)
-                                if atr_tf is not None:
-                                    mult_s = CONFIG_STRUMENTI.get(nome, {}).get("moltiplicatore", 0.0001)
-                                    tp_calc_trend = max(40, int(round((atr_tf / mult_s) / 10.0) * 10))
-                                else:
+                                mult_s = CONFIG_STRUMENTI.get(nome, {}).get("moltiplicatore", 0.0001)
+                                if atr_tf is not None and mult_s:
+                                    if atr21_badge is None:
+                                        atr21_badge = round(atr_tf / mult_s, 1)
+                                    if tp_calc_trend is None:
+                                        tp_calc_trend = max(40, int(round((atr_tf / mult_s) / 10.0) * 10))
+                                elif tp_calc_trend is None:
                                     tp_calc_trend = 40
+                        par_p_card, sig_p_card = calcola_parametri_stop_tf(tf_selected, atr21_badge)
 
                         col_titolo, col_salva = st.columns([4, 1], vertical_alignment="center")
                         with col_titolo:
-                            col_chk1, col_chk2 = st.columns(2)
+                            col_chk1, col_chk2, col_chk3 = st.columns(3)
                             with col_chk1:
                                 auto_restart = st.checkbox("Auto-Restart", value=dati_salvati.get("auto_restart", False), key=f"auto_{conto_selezionato}_{nome}")
                             with col_chk2:
@@ -3751,6 +3822,16 @@ else:
                                     args=(conto_selezionato, nome),
                                     disabled=(not is_operativo),
                                     help="Se attivo, apre nuovi incrementi secondo Scala e Size Max. Se disattivo, gestisce fino a chiusura solo eventuali incrementi già aperti."
+                                )
+                            with col_chk3:
+                                anti_frullo_attivo = st.checkbox(
+                                    "Anti-Frullo",
+                                    value=anti_frullo_attivo,
+                                    key=f"af_att_{conto_selezionato}_{nome}",
+                                    on_change=_cb_toggle_flag_trend,
+                                    args=(conto_selezionato, nome, f"af_att_{conto_selezionato}_{nome}", "anti_frullo_attivo", True),
+                                    disabled=(not is_operativo),
+                                    help="Con Auto-Restart: Liv.1 Sonda 25% dopo 1° stop in perdita; Liv.2 Box Breakout + Paracadute iniziale dopo 2° stop."
                                 )
                             
                             locked_tp = dati_salvati.get("tp", tp_calc_trend) if stato_attivo else tp_calc_trend
@@ -3777,7 +3858,24 @@ else:
                                 symb_comp = "&gt;" if px_live > current_kj else ("&lt;" if px_live < current_kj else "=")
                                 dir_comp = "LONG" if px_live > current_kj else ("SHORT" if px_live < current_kj else "NEUTRO")
                                 st.markdown(f"<div style='font-size: 0.82rem; color: #FFA500; margin-bottom: 4px; white-space: nowrap;'>🟡 <b>Prezzo Live ({px_live:.{dec}f}) {symb_comp} Kijun ({current_kj:.{dec}f}): Direzione {dir_comp}</b></div>", unsafe_allow_html=True)
-                            st.markdown(f"<div style='font-size: 0.76rem; color: #38bdf8; margin-bottom: 6px;'>🛡️ <b>Gestione Core {tf_badge}:</b> Paracadute Kijun &amp; Candela Segnale (Core libera da TS)</div>", unsafe_allow_html=True)
+                            st.markdown(f"<div style='font-size: 0.76rem; color: #38bdf8; margin-bottom: 6px;'>🛡️ <b>Gestione Core {tf_badge}:</b> Paracadute {par_p_card}p &amp; Segnale {sig_p_card}p (Core libera da TS)</div>", unsafe_allow_html=True)
+                            af_lvl_ui = int(dati_salvati.get("af_level", 0) or 0)
+                            af_prb_ui = bool(dati_salvati.get("af_probe_active", False))
+                            af_esl_ui = dati_salvati.get("af_entry_stop_price")
+                            if anti_frullo_attivo and (af_lvl_ui > 0 or af_prb_ui or af_esl_ui is not None):
+                                af_parts_ui = []
+                                if af_prb_ui:
+                                    af_parts_ui.append("🔎 Sonda 25% in attesa conferma")
+                                elif af_lvl_ui == 1:
+                                    af_parts_ui.append("🔎 Liv.1 Sonda 25% pronta")
+                                elif af_lvl_ui == 2:
+                                    blo = dati_salvati.get("af_box_low")
+                                    bhi = dati_salvati.get("af_box_high")
+                                    rng_s = f" [{float(blo):.{dec}f} - {float(bhi):.{dec}f}]" if (blo is not None and bhi is not None) else ""
+                                    af_parts_ui.append(f"📦 Liv.2 Box Breakout{rng_s}")
+                                if af_esl_ui is not None:
+                                    af_parts_ui.append(f"SL Iniziale: {float(af_esl_ui):.{dec}f}")
+                                st.markdown(f"<div style='font-size: 0.74rem; color: #FBBF24; margin-bottom: 4px;'>🛡️ <b>Anti-Frullo:</b> {' | '.join(af_parts_ui)}</div>", unsafe_allow_html=True)
                             
                         # Lettura campo Prezzo Trigger
                         trig_val_saved = dati_salvati.get("trigger_start_prezzo")
@@ -3826,6 +3924,7 @@ else:
                                     "scala": st.session_state.get(f"sc_{conto_selezionato}_{nome}", scala_val),
                                     "auto_restart": auto_restart,
                                     "incrementi_attivi": bool(incrementi_attivi),
+                                    "anti_frullo_attivo": bool(anti_frullo_attivo),
                                     "current_kj": current_kj,
                                     "current_tk": current_tk
                                 }
@@ -3961,6 +4060,8 @@ else:
                                                 "scala": st.session_state.get(f"sc_{conto_selezionato}_{nome}", scala_val),
                                                 "auto_restart": auto_restart,
                                                 "incrementi_attivi": bool(incrementi_attivi),
+                                                "anti_frullo_attivo": bool(anti_frullo_attivo),
+                                                **_AF_RESET_FIELDS,
                                                 "attivo": False, 
                                                 "comando_reset": False,
                                                 "direzione": "LONG", 
@@ -4002,6 +4103,8 @@ else:
                                                 "scala": st.session_state.get(f"sc_{conto_selezionato}_{nome}", scala_val),
                                                 "auto_restart": auto_restart,
                                                 "incrementi_attivi": bool(incrementi_attivi),
+                                                "anti_frullo_attivo": bool(anti_frullo_attivo),
+                                                **_AF_RESET_FIELDS,
                                                 "attivo": True, 
                                                 "comando_reset": False,
                                                 "direzione": "LONG", 
@@ -4065,6 +4168,8 @@ else:
                                                 "scala": st.session_state.get(f"sc_{conto_selezionato}_{nome}", scala_val),
                                                 "auto_restart": auto_restart,
                                                 "incrementi_attivi": bool(incrementi_attivi),
+                                                "anti_frullo_attivo": bool(anti_frullo_attivo),
+                                                **_AF_RESET_FIELDS,
                                                 "attivo": False, 
                                                 "comando_reset": False,
                                                 "direzione": "SHORT", 
@@ -4106,6 +4211,8 @@ else:
                                                 "scala": st.session_state.get(f"sc_{conto_selezionato}_{nome}", scala_val),
                                                 "auto_restart": auto_restart,
                                                 "incrementi_attivi": bool(incrementi_attivi),
+                                                "anti_frullo_attivo": bool(anti_frullo_attivo),
+                                                **_AF_RESET_FIELDS,
                                                 "attivo": True, 
                                                 "comando_reset": False,
                                                 "direzione": "SHORT", 
@@ -4265,7 +4372,8 @@ else:
                                             "needs_manual_start": False,
                                             "da_chiudere_a_riapertura": False,
                                             "storico_wip_trend": storico[-30:],
-                                            "msg_manuale": ""
+                                            "msg_manuale": "",
+                                            **_AF_RESET_FIELDS
                                         }
                                     else:
                                         storico.append(f"[{ora_str}] ⚠️ STOP Rifiutato su IG ({msg_ig}). Posizione in attesa di riapertura.")
@@ -4349,7 +4457,8 @@ else:
                         posizioni_incr = dati.get("posizioni_incr", [])
                     
                         core_count = len(posizioni_core)
-                        core_entry = posizioni_core[0].get("entry", 0) if core_count > 0 else 0
+                        core_sz_tot = sum(float(c_p.get("size", 0) or 0) for c_p in posizioni_core)
+                        core_entry = (sum(float(c_p.get("entry", 0) or 0) * float(c_p.get("size", 0) or 0) for c_p in posizioni_core) / core_sz_tot) if (core_count > 0 and core_sz_tot > 0) else 0
                     
                         incr_count = len(posizioni_incr)
                         incr_avg = sum(p.get("entry", 0) for p in posizioni_incr) / incr_count if incr_count > 0 else 0
@@ -4466,7 +4575,7 @@ else:
                                 color = "#198754" if dir_t == "LONG" else "#dc3545"
                                 bg_c = "rgba(40,167,69,0.15)" if dir_t == "LONG" else "rgba(220,53,69,0.15)"
                                 dec = CONFIG_STRUMENTI.get(nome, {}).get("decimali", 5)
-                                core_sz_val = posizioni_core[0].get("size", sz) if core_count > 0 else sz
+                                core_sz_val = core_sz_tot if core_sz_tot > 0 else sz
                                 ora_core_str = ""
                                 core_tick = posizioni_core[0].get("ticket")
                                 if pos_live_all and c_epic:
@@ -4483,7 +4592,7 @@ else:
                                                     except Exception:
                                                         pass
                                                 break
-                                str_core = f"Core: {core_sz_val:g}@{core_entry:.{dec}f}{ora_core_str}"
+                                str_core = f"Core: {core_sz_val:g}@{core_entry:.{dec}f}{ora_core_str}" + (" [Sonda]" if dati.get("af_probe_active") else "")
                                 inc_att_synth = dati.get("incrementi_attivi", True)
                                 if incr_count > 0:
                                     str_incr = f" | Incr: {incr_count} @ {incr_avg:.{dec}f}" + ("" if inc_att_synth else " (Nuovi OFF)")
@@ -5356,6 +5465,10 @@ else:
                     if not attive:
                         st.info("Nessuna operazione Ombra attiva al momento su questo conto Demo.")
                     else:
+                        try:
+                            radar_om_d, _ = carica_radar_trend_dash(conto_selezionato)
+                        except Exception:
+                            radar_om_d = {}
                         st.markdown("<div style='margin-top: 8px;'></div>", unsafe_allow_html=True)
                         ch1, ch2, ch3, ch4, ch5, ch6, ch7, ch8 = st.columns(
                             [1.8, 1.2, 1.2, 1.2, 1.2, 1.7, 1.5, 1.2], vertical_alignment="center"
@@ -5427,6 +5540,14 @@ else:
                                 sig_badge = f"<div style='font-size:0.70rem; color:#FBBF24;'>🔔 Stop {lbl_sig_core}: {float(camp['signal_stop_price']):.{dec}f}</div>"
                             elif camp.get("signal_candle_tk_active") and camp.get("signal_stop_price_tk") is not None:
                                 sig_badge = f"<div style='font-size:0.70rem; color:#FBBF24;'>🔔 Stop TK Incr: {float(camp['signal_stop_price_tk']):.{dec}f}</div>"
+                            else:
+                                ref_om_val = tk_v if (core_ref_o == "TK" and tk_v is not None) else kj_v
+                                if ref_om_val is not None:
+                                    atr_om_v = radar_om_d.get(nome, {}).get("timeframes", {}).get(tf_lbl, {}).get("atr21") if isinstance(radar_om_d, dict) else None
+                                    par_om_p, _ = calcola_parametri_stop_tf(tf_val, atr_om_v)
+                                    mult_om = CONFIG_STRUMENTI.get(nome, {}).get("moltiplicatore", 0.0001)
+                                    sl_om_v = (float(ref_om_val) - (par_om_p * mult_om)) if direz == "LONG" else (float(ref_om_val) + (par_om_p * mult_om))
+                                    sig_badge = f"<div style='font-size:0.70rem; color:#9CA3AF;' title='Paracadute {lbl_sig_core} ({par_om_p} pip)'>🛡️ SL {lbl_sig_core}: {sl_om_v:.{dec}f}</div>"
 
                             incr_chiusi = list(camp.get("incrementi_chiusi", []))
                             sub_pnl_html = ""

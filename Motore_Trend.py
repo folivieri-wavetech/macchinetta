@@ -27,7 +27,7 @@ except ImportError:
 
 from dotenv import dotenv_values
 
-from macchinetta_trend.core_engine import CoreEngine, Candle
+from macchinetta_trend.core_engine import CoreEngine, Candle, calcola_parametri_stop_tf
 from macchinetta_trend.position_manager import PositionManager, Position
 from macchinetta_trend.ombra_manager import (
     carica_ombra,
@@ -1516,15 +1516,17 @@ def aggiorna_radar_trend(prezzi_live, memoria_attuale):
                     "vicino": False
                 }
         
-        # Allineamento automatico continuo di current_kj e current_tk per il timeframe configurato dello strumento
+        # Allineamento automatico continuo di current_kj, current_tk e current_atr21 per il timeframe configurato dello strumento
         tf_conf = dati_mem.get("timeframe", "HOUR")
         lbl_conf = tf_labels.get(tf_conf, "H1")
         kj_conf = radar_data[nome]["timeframes"].get(lbl_conf, {}).get("kj")
         tk_conf = radar_data[nome]["timeframes"].get(lbl_conf, {}).get("tk")
-        if kj_conf is not None and (dati_mem.get("current_kj") != kj_conf or dati_mem.get("current_tk") != tk_conf):
-            aggiorna_memoria(nome, {"current_kj": kj_conf, "current_tk": tk_conf})
+        atr21_conf = radar_data[nome]["timeframes"].get(lbl_conf, {}).get("atr21")
+        if kj_conf is not None and (dati_mem.get("current_kj") != kj_conf or dati_mem.get("current_tk") != tk_conf or dati_mem.get("current_atr21") != atr21_conf):
+            aggiorna_memoria(nome, {"current_kj": kj_conf, "current_tk": tk_conf, "current_atr21": atr21_conf})
             dati_mem["current_kj"] = kj_conf
             dati_mem["current_tk"] = tk_conf
+            dati_mem["current_atr21"] = atr21_conf
                 
     ts_radar = now_it().strftime("%d/%m/%Y %H:%M:%S")
     try:
@@ -1858,6 +1860,67 @@ def format_tf_label(tf_val):
         return f"H{tf_s.replace('HOUR_', '')}"
     return tf_s if tf_s else "H1"
 
+def _af_state_dict(engine):
+    """Restituisce i campi Anti-Frullo correnti dell'Engine da persistere in memoria."""
+    return {
+        "af_level": int(getattr(engine, "af_level", 0) or 0),
+        "af_box_low": getattr(engine, "af_box_low", None),
+        "af_box_high": getattr(engine, "af_box_high", None),
+        "af_box_kj_ref": getattr(engine, "af_box_kj_ref", None),
+        "af_flat_candles": int(getattr(engine, "af_flat_candles", 0) or 0),
+        "af_probe_active": bool(getattr(engine, "af_probe_active", False)),
+        "af_entry_stop_price": getattr(engine, "af_entry_stop_price", None),
+    }
+
+
+def _sync_engine_state_from_mem(engine, dati, stato_default="FLAT"):
+    """Ripristina posizioni Core/Incrementi e stato Anti-Frullo da memoria_trend.json."""
+    pos_core = dati.get("posizioni_core", [])
+    pos_incr = dati.get("posizioni_incr", [])
+    stato_corrente = dati.get("stato", stato_default)
+    for idx_c, c_d in enumerate(pos_core):
+        dir_pos = c_d.get("direction", stato_corrente)
+        if idx_c == 0:
+            pos = engine.pm.open_core(c_d.get("entry", 0), c_d.get("size", 1), dir_pos)
+            pos.ticket = c_d.get("ticket")
+            pos.opened_at = c_d.get("opened_at", 0)
+        else:
+            engine.pm.add_core_leg(
+                c_d.get("entry", 0), c_d.get("size", 1), dir_pos,
+                ticket=c_d.get("ticket"), opened_at=c_d.get("opened_at", 0)
+            )
+    for i_d in pos_incr:
+        dir_pos = i_d.get("direction", stato_corrente)
+        pos = engine.pm.open_increment(
+            i_d.get("entry", 0),
+            i_d.get("size", 1),
+            dir_pos,
+            ticket=i_d.get("ticket"),
+            highest_price=i_d.get("highest_price"),
+            lowest_price=i_d.get("lowest_price"),
+            be_active=i_d.get("be_active", False),
+            sl_price=i_d.get("sl_price")
+        )
+        pos.ticket = i_d.get("ticket")
+    engine.trailing_sl_incr = dati.get("trailing_sl_incr")
+    engine.trailing_sl_core = dati.get("trailing_sl_core")
+    engine.signal_candle_active = dati.get("signal_candle_active", False)
+    engine.signal_stop_price = dati.get("signal_stop_price")
+    engine.signal_candle_tk_active = dati.get("signal_candle_tk_active", False)
+    engine.signal_stop_price_tk = dati.get("signal_stop_price_tk")
+    engine.current_tk = dati.get("current_tk")
+    engine.current_kj = dati.get("current_kj")
+    engine.core_ref_line = dati.get("core_ref_line", "KJ")
+    engine.core_ref_value = dati.get("core_ref_value")
+    engine.af_level = int(dati.get("af_level", 0) or 0)
+    engine.af_box_low = dati.get("af_box_low")
+    engine.af_box_high = dati.get("af_box_high")
+    engine.af_box_kj_ref = dati.get("af_box_kj_ref")
+    engine.af_flat_candles = int(dati.get("af_flat_candles", 0) or 0)
+    engine.af_probe_active = bool(dati.get("af_probe_active", False))
+    engine.af_entry_stop_price = dati.get("af_entry_stop_price")
+
+
 def processa_eventi_engine(nome, engine, events, epic, valuta, size_i, headers, dec, auto_restart, dati):
     if not events:
         return
@@ -1891,22 +1954,32 @@ def processa_eventi_engine(nome, engine, events, epic, valuta, size_i, headers, 
                     aggiorna_memoria(nome, {"stato": "FLAT", "direzione": "", "posizioni_core": [], "posizioni_incr": [], "bancomat_sl": None})
                     continue
 
-            ok, real_lvl, deal_id = invia_ordine_mercato(nome, epic, valuta, dir_auto, size_i, headers, dec, etichetta="[CORE AUTO-RESTART]")
+            size_auto = ev.get('size', size_i)
+            ok, real_lvl, deal_id = invia_ordine_mercato(nome, epic, valuta, dir_auto, size_auto, headers, dec, etichetta="[CORE AUTO-RESTART]")
             if ok:
                 entry_px = real_lvl if real_lvl else ev['price']
                 if engine.pm.core_position:
                     engine.pm.core_position.entry_price = entry_px
                     engine.pm.core_position.ticket = deal_id
+                if ev.get("entry_stop_price") is not None:
+                    pip_v_e = CONFIG_STRUMENTI.get(nome, {}).get("moltiplicatore", 0.0001)
+                    par_p_e, _ = calcola_parametri_stop_tf(dati.get("timeframe", "HOUR"), engine.config.get("atr21_pips"))
+                    engine.af_entry_stop_price = (entry_px - (par_p_e * pip_v_e)) if dir_auto == "LONG" else (entry_px + (par_p_e * pip_v_e))
+                af_tag = ""
+                if ev.get("is_probe"):
+                    af_tag = f" [Sonda {size_auto:g}c]"
+                elif ev.get("reason") == "anti_frullo_box_breakout":
+                    af_tag = f" [Box Breakout {size_auto:g}c]"
                 
                 if core_close_summary:
-                    msg = f"{core_close_summary} 🔄 Reverse {dir_auto} a {entry_px:.{dec}f}"
+                    msg = f"{core_close_summary} 🔄 Reverse {dir_auto}{af_tag} a {entry_px:.{dec}f}"
                     print_log(nome, msg)
-                    body_rev = f"[{nome}] Reverse {dir_auto} a {entry_px:.{dec}f} (Chiusura prec.{pnl_str})"
+                    body_rev = f"[{nome}] Reverse {dir_auto}{af_tag} a {entry_px:.{dec}f} (Chiusura prec.{pnl_str})"
                     invia_notifica(f"🔄 STP&REV {tf_label}", body_rev, "arrows_counterclockwise")
                 else:
-                    msg = f"🚀 Restart {dir_auto} a {entry_px:.{dec}f}"
+                    msg = f"🚀 Restart {dir_auto}{af_tag} a {entry_px:.{dec}f}"
                     print_log(nome, msg)
-                    body_restart = f"[{nome}] {dir_auto} a {entry_px:.{dec}f}"
+                    body_restart = f"[{nome}] {dir_auto}{af_tag} a {entry_px:.{dec}f}"
                     invia_notifica(f"🚀 RESTART {tf_label}", body_restart, "rocket")
                 storico.append(f"[{ora_str}] {msg}")
                 ha_fatto_eventi = True
@@ -1918,6 +1991,32 @@ def processa_eventi_engine(nome, engine, events, epic, valuta, size_i, headers, 
                     print_log(nome, f"{core_close_summary} ➡️ FLAT")
                     body_fail = f"[{nome}] Core ({sz}){pnl_str} ➡️ FLAT"
                     invia_notifica(f"🛑 STOP KJ {tf_label}", body_fail, "warning")
+
+        elif tipo == 'probe_promote':
+            dir_pr = ev['direction']
+            add_sz = ev.get('add_size', 0)
+            leg_pos = ev.get('position')
+            if add_sz and add_sz > 0:
+                ok_pr, real_lvl_pr, deal_id_pr = invia_ordine_mercato(nome, epic, valuta, dir_pr, add_sz, headers, dec, etichetta="[PROMO SONDA]")
+                if ok_pr and leg_pos is not None:
+                    entry_pr = real_lvl_pr if real_lvl_pr else ev.get('price', 0)
+                    leg_pos.entry_price = entry_pr
+                    leg_pos.ticket = deal_id_pr
+                    msg_pr = f"🚀 Promozione Sonda ➡️ Core Piena (+{add_sz:g}c -> {ev.get('target_size', size_i):g}c) a {entry_pr:.{dec}f}"
+                    print_log(nome, msg_pr)
+                    invia_notifica(f"🚀 PROMO SONDA {tf_label}", f"[{nome}] {msg_pr}", "rocket")
+                    storico.append(f"[{ora_str}] {msg_pr}")
+                    ha_fatto_eventi = True
+                else:
+                    if leg_pos in engine.pm.core_extra_positions:
+                        engine.pm.core_extra_positions.remove(leg_pos)
+                    engine.af_probe_active = True
+
+        elif tipo == 'af_entry_stop_cleared':
+            msg_clr = "🛡️ Conferma Trend: paracadute iniziale d'ingresso sganciato (Core su KJ55 & Candela Segnale)."
+            print_log(nome, msg_clr)
+            storico.append(f"[{ora_str}] {msg_clr}")
+            ha_fatto_eventi = True
         
         elif tipo == 'increment_opened':
             dir_incr = ev['direction']
@@ -1937,12 +2036,20 @@ def processa_eventi_engine(nome, engine, events, epic, valuta, size_i, headers, 
                 
         elif tipo in ('core_closed', 'increment_closed', 'fifo_close', 'increments_cleared', 'tp_increment'):
             deal_id = ev.get('ticket')
+            extra_legs = ev.get('extra_legs', []) if tipo == 'core_closed' else []
             if deal_id:
                 dir_chiusura = "SELL" if ev['direction'] == "LONG" else "BUY"
                 sz = ev.get('size', size_i)
+                sz_close_main = ev.get('main_size', sz) if tipo == 'core_closed' else sz
                 is_bancomat = (ev.get('reason') == 'bancomat')
                 etichetta_tag = "[TP_INCR]" if tipo == 'tp_increment' else ("[BANCOMAT]" if is_bancomat else f"[{tipo.upper()}]")
-                chiuso_ok = chiudi_parziale(nome, deal_id, dir_chiusura, sz, headers, etichetta=etichetta_tag)
+                chiuso_ok = chiudi_parziale(nome, deal_id, dir_chiusura, sz_close_main, headers, etichetta=etichetta_tag)
+                if chiuso_ok and extra_legs:
+                    for lg in extra_legs:
+                        l_id = lg.get('ticket')
+                        if l_id:
+                            l_dir = "SELL" if lg.get('direction', ev['direction']) == "LONG" else "BUY"
+                            chiudi_parziale(nome, l_id, l_dir, lg.get('size', 1), headers, etichetta="[CORE_PROMO]")
                 if not chiuso_ok:
                     print_log(nome, f"⚠️ Chiusura {etichetta_tag} su IG non riuscita (o in cooldown) per deal {deal_id}. Notifica sospesa.")
                     continue
@@ -1980,22 +2087,32 @@ def processa_eventi_engine(nome, engine, events, epic, valuta, size_i, headers, 
                         tag_motivo = "Trailing Core H1"
                         tag_title = "TRAILING CORE H1"
                     elif "live_stop_tk_break_min" in r_reason:
-                        tag_motivo = "Stop TK21 (Break Min -5p)"
+                        buf_p = reversal_ev.get("buffer_pips", 5)
+                        tag_motivo = f"Stop TK21 (Break Min -{buf_p}p)"
                         tag_title = "STOP TK21 (BREAK MIN)"
                     elif "live_stop_tk_break_max" in r_reason:
-                        tag_motivo = "Stop TK21 (Break Max +5p)"
+                        buf_p = reversal_ev.get("buffer_pips", 5)
+                        tag_motivo = f"Stop TK21 (Break Max +{buf_p}p)"
                         tag_title = "STOP TK21 (BREAK MAX)"
                     elif "live_stop_tk" in r_reason:
-                        tag_motivo = "Paracadute TK21"
+                        par_p = reversal_ev.get("paracadute_pips")
+                        tag_motivo = f"Paracadute TK21 ({par_p}p)" if par_p else "Paracadute TK21"
                         tag_title = "PARACADUTE TK21"
                     elif "live_stop_kj_break_min" in r_reason:
-                        tag_motivo = "Stop KJ55 (Break Min -5p)"
+                        buf_p = reversal_ev.get("buffer_pips", 5)
+                        tag_motivo = f"Stop KJ55 (Break Min -{buf_p}p)"
                         tag_title = "STOP KJ55 (BREAK MIN)"
                     elif "live_stop_kj_break_max" in r_reason:
-                        tag_motivo = "Stop KJ55 (Break Max +5p)"
+                        buf_p = reversal_ev.get("buffer_pips", 5)
+                        tag_motivo = f"Stop KJ55 (Break Max +{buf_p}p)"
                         tag_title = "STOP KJ55 (BREAK MAX)"
+                    elif "live_stop_entry_af" in r_reason:
+                        par_p = reversal_ev.get("paracadute_pips")
+                        tag_motivo = f"Paracadute Iniziale AF ({par_p}p)" if par_p else "Paracadute Iniziale AF"
+                        tag_title = "PARACADUTE INIZIALE AF"
                     elif "live_stop" in r_reason:
-                        tag_motivo = "Paracadute KJ55"
+                        par_p = reversal_ev.get("paracadute_pips")
+                        tag_motivo = f"Paracadute KJ55 ({par_p}p)" if par_p else "Paracadute KJ55"
                         tag_title = "PARACADUTE KJ55"
                     else:
                         tag_motivo = "Stop Trend"
@@ -2047,13 +2164,16 @@ def processa_eventi_engine(nome, engine, events, epic, valuta, size_i, headers, 
                         if inc_ev:
                             r_incr = inc_ev.get('reason', '')
                     if "break_min" in r_incr:
-                        tag_tk = "Stop TK (Break Min -5p)"
+                        buf_p = ev.get("buffer_pips") or (inc_ev.get("buffer_pips") if inc_ev else None) or 5
+                        tag_tk = f"Stop TK (Break Min -{buf_p}p)"
                         title_tk = "STOP TK (BREAK MIN)"
                     elif "break_max" in r_incr:
-                        tag_tk = "Stop TK (Break Max +5p)"
+                        buf_p = ev.get("buffer_pips") or (inc_ev.get("buffer_pips") if inc_ev else None) or 5
+                        tag_tk = f"Stop TK (Break Max +{buf_p}p)"
                         title_tk = "STOP TK (BREAK MAX)"
                     elif "live_stop_tk" in r_incr:
-                        tag_tk = "Paracadute TK"
+                        par_p = ev.get("paracadute_pips") or (inc_ev.get("paracadute_pips") if inc_ev else None)
+                        tag_tk = f"Paracadute TK ({par_p}p)" if par_p else "Paracadute TK"
                         title_tk = "PARACADUTE TK"
                     elif "trailing" in r_incr:
                         tag_tk = "Trailing TK"
@@ -2097,7 +2217,8 @@ def processa_eventi_engine(nome, engine, events, epic, valuta, size_i, headers, 
             stop_px = ev.get('stop_price')
             c_ext = ev.get('candle_low') if dir_s == "LONG" else ev.get('candle_high')
             ext_lbl = "Minimo" if dir_s == "LONG" else "Massimo"
-            sign_str = "-5p" if dir_s == "LONG" else "+5p"
+            buf_p = ev.get('buffer_pips', 5)
+            sign_str = f"-{buf_p}p" if dir_s == "LONG" else f"+{buf_p}p"
             msg_sig = f"⚠️ Candela chiusa oltre KJ. Candela Segnale attiva: Stop confermato a {stop_px:.{dec}f} ({ext_lbl} {c_ext:.{dec}f} {sign_str})"
             print_log(nome, msg_sig)
             storico.append(f"[{ora_str}] {msg_sig}")
@@ -2108,7 +2229,8 @@ def processa_eventi_engine(nome, engine, events, epic, valuta, size_i, headers, 
             stop_px = ev.get('stop_price')
             c_ext = ev.get('candle_low') if dir_s == "LONG" else ev.get('candle_high')
             ext_lbl = "Minimo" if dir_s == "LONG" else "Massimo"
-            sign_str = "-5p" if dir_s == "LONG" else "+5p"
+            buf_p = ev.get('buffer_pips', 5)
+            sign_str = f"-{buf_p}p" if dir_s == "LONG" else f"+{buf_p}p"
             msg_sig = f"⚠️ Candela chiusa oltre TK. Candela Segnale TK attiva: Stop incrementi a {stop_px:.{dec}f} ({ext_lbl} {c_ext:.{dec}f} {sign_str})"
             print_log(nome, msg_sig)
             storico.append(f"[{ora_str}] {msg_sig}")
@@ -2183,11 +2305,17 @@ def processa_eventi_engine(nome, engine, events, epic, valuta, size_i, headers, 
                 elif "trailing" in reason_str or "live_stop_trailing_core" in reason_str or "close_below_trailing_sl_core" in reason_str or "close_above_trailing_sl_core" in reason_str:
                     tag_motivo = f"Trailing Core {tf_label}"
                 elif "break_min" in reason_str:
-                    tag_motivo = "Stop KJ (Break Min -5p)"
+                    buf_p = ev.get("buffer_pips", 5)
+                    tag_motivo = f"Stop KJ (Break Min -{buf_p}p)"
                 elif "break_max" in reason_str:
-                    tag_motivo = "Stop KJ (Break Max +5p)"
+                    buf_p = ev.get("buffer_pips", 5)
+                    tag_motivo = f"Stop KJ (Break Max +{buf_p}p)"
+                elif "live_stop_entry_af" in reason_str:
+                    par_p = ev.get("paracadute_pips")
+                    tag_motivo = f"Paracadute Iniziale AF ({par_p}p)" if par_p else "Paracadute Iniziale AF"
                 elif "live_stop" in reason_str:
-                    tag_motivo = "Paracadute KJ"
+                    par_p = ev.get("paracadute_pips")
+                    tag_motivo = f"Paracadute KJ ({par_p}p)" if par_p else "Paracadute KJ"
                 else:
                     tag_motivo = "Stop KJ"
                 msg = f"🛑 {tag_motivo} ➡️ {new_d}"
@@ -2199,15 +2327,15 @@ def processa_eventi_engine(nome, engine, events, epic, valuta, size_i, headers, 
                 
             pulisci_posizioni_epic(nome, epic, headers)
             if not auto_restart:
-                aggiorna_memoria(nome, {"attivo": False, "stato": "FLAT", "direzione": "", "posizioni_core": [], "posizioni_incr": [], "trailing_sl_incr": None, "trailing_sl_core": None, "signal_candle_active": False, "signal_stop_price": None, "signal_candle_tk_active": False, "signal_stop_price_tk": None})
                 engine.reset()
+                aggiorna_memoria(nome, {"attivo": False, "stato": "FLAT", "direzione": "", "posizioni_core": [], "posizioni_incr": [], "trailing_sl_incr": None, "trailing_sl_core": None, "signal_candle_active": False, "signal_stop_price": None, "signal_candle_tk_active": False, "signal_stop_price_tk": None, **_af_state_dict(engine)})
                 print_log(nome, "💤 Auto-Restart disattivato. Macchina spenta.")
             else:
-                aggiorna_memoria(nome, {"stato": "FLAT", "direzione": "", "posizioni_core": [], "posizioni_incr": [], "trailing_sl_incr": None, "trailing_sl_core": None, "signal_candle_active": False, "signal_stop_price": None, "signal_candle_tk_active": False, "signal_stop_price_tk": None})
+                aggiorna_memoria(nome, {"stato": "FLAT", "direzione": "", "posizioni_core": [], "posizioni_incr": [], "trailing_sl_incr": None, "trailing_sl_core": None, "signal_candle_active": False, "signal_stop_price": None, "signal_candle_tk_active": False, "signal_stop_price_tk": None, **_af_state_dict(engine)})
             
     # Salvataggio posizioni aggiornate
     if engine.is_running:
-        core_dict = [engine.pm.core_position.to_dict()] if engine.pm.core_position else []
+        core_dict = [p.to_dict() for p in engine.pm.get_all_core_positions()]
         incr_dict = [p.to_dict() for p in engine.pm.increments]
         update_data = {
             "posizioni_core": core_dict, 
@@ -2219,7 +2347,8 @@ def processa_eventi_engine(nome, engine, events, epic, valuta, size_i, headers, 
             "signal_candle_tk_active": getattr(engine, "signal_candle_tk_active", False),
             "signal_stop_price_tk": getattr(engine, "signal_stop_price_tk", None),
             "core_ref_line": getattr(engine, "core_ref_line", "KJ"),
-            "core_ref_value": getattr(engine, "core_ref_value", None)
+            "core_ref_value": getattr(engine, "core_ref_value", None),
+            **_af_state_dict(engine)
         }
 
         if ha_fatto_eventi:
@@ -2232,7 +2361,8 @@ def processa_eventi_engine(nome, engine, events, epic, valuta, size_i, headers, 
             "trailing_sl_incr": None, "trailing_sl_core": None,
             "signal_candle_active": False, "signal_stop_price": None,
             "signal_candle_tk_active": False, "signal_stop_price_tk": None,
-            "core_ref_line": "KJ", "core_ref_value": None
+            "core_ref_line": "KJ", "core_ref_value": None,
+            **_af_state_dict(engine)
         }
         if ha_fatto_eventi:
             if len(storico) > 30: storico = storico[-30:]
@@ -2291,20 +2421,20 @@ def _ombra_pnl_eur(camp, raw_diff, prezzi_live):
     return round((float(raw_diff or 0) / mult) * valore_punto * rate, 2)
 
 
-def _formatta_motivo_chiusura_ombra(r_reason: str) -> str:
+def _formatta_motivo_chiusura_ombra(r_reason: str, buf_p: int = 5, paracadute_p: int = None) -> str:
     r = str(r_reason or "")
     if "live_stop_tk_break_min" in r:
-        return "Stop TK21 (Break Min -5p)"
+        return f"Stop TK21 (Break Min -{buf_p}p)"
     if "live_stop_tk_break_max" in r:
-        return "Stop TK21 (Break Max +5p)"
+        return f"Stop TK21 (Break Max +{buf_p}p)"
     if "live_stop_tk" in r:
-        return "Paracadute TK21"
+        return f"Paracadute TK21 ({paracadute_p}p)" if paracadute_p else "Paracadute TK21"
     if "live_stop_kj_break_min" in r:
-        return "Stop KJ55 (Break Min -5p)"
+        return f"Stop KJ55 (Break Min -{buf_p}p)"
     if "live_stop_kj_break_max" in r:
-        return "Stop KJ55 (Break Max +5p)"
+        return f"Stop KJ55 (Break Max +{buf_p}p)"
     if "live_stop_kj" in r:
-        return "Paracadute KJ55"
+        return f"Paracadute KJ55 ({paracadute_p}p)" if paracadute_p else "Paracadute KJ55"
     if "tp_kj_extension" in r:
         return "TP Estensione KJ55"
     return "Stop Core"
@@ -2347,6 +2477,8 @@ def processa_eventi_ombra(oid, camp, engine, events, prezzi_live, dec, tf):
             px_str = f" @ {float(close_px):.{dec}f}" if isinstance(close_px, (int, float)) else ""
             sz_i = ev.get("size", "")
             r_inc = ev.get("reason", "") or cleared_reason
+            buf_p_om = (cleared_ev.get("buffer_pips") if cleared_ev else None) or 5
+            par_p_om = cleared_ev.get("paracadute_pips") if cleared_ev else None
             if tipo == "tp_increment":
                 tag = f"🎯 Ombra TP Incr (+{ev.get('tp_pips', 0)}p)"
             elif r_inc == "bancomat":
@@ -2358,11 +2490,11 @@ def processa_eventi_ombra(oid, camp, engine, events, prezzi_live, dec, tf):
             elif r_inc == "trailing_increment":
                 tag = "🎯 Ombra Trail Incr"
             elif "break_min" in r_inc:
-                tag = "🛑 Ombra Stop TK21 (Break Min -5p)"
+                tag = f"🛑 Ombra Stop TK21 (Break Min -{buf_p_om}p)"
             elif "break_max" in r_inc:
-                tag = "🛑 Ombra Stop TK21 (Break Max +5p)"
+                tag = f"🛑 Ombra Stop TK21 (Break Max +{buf_p_om}p)"
             elif "live_stop_tk" in r_inc:
-                tag = "🛑 Ombra Paracadute TK21"
+                tag = f"🛑 Ombra Paracadute TK21 ({par_p_om}p)" if par_p_om else "🛑 Ombra Paracadute TK21"
             else:
                 tag = "🛑 Ombra Close Incr"
 
@@ -2470,6 +2602,13 @@ def esegui_ciclo_ombra(prezzi_live, candele_appena_chiuse):
         min_body = int(camp.get("min_body", 10) or 10)
         direzione = camp.get("direzione", "LONG")
 
+        c_loc_om = carica_candele_locali(nome, tf)
+        atr21_om = None
+        if c_loc_om:
+            atr_raw_om = calcola_atr_da_candele(c_loc_om, periods=21)
+            if atr_raw_om is not None and pip_val:
+                atr21_om = round(atr_raw_om / pip_val, 1)
+
         camp_mod_ts = camp.get("modified_ts")
         if oid in OMBRA_ENGINES and OMBRA_ENGINES[oid].config.get("_ombra_mod_ts") != camp_mod_ts:
             OMBRA_ENGINES.pop(oid, None)
@@ -2488,6 +2627,7 @@ def esegui_ciclo_ombra(prezzi_live, candele_appena_chiuse):
                 "max_kj_distance": 30.0,
                 "max_entry_delay": 5,
                 "auto_restart": False,
+                "atr21_pips": atr21_om,
                 "tp_kj_distance_h1": CONFIG_STRUMENTI[nome].get("tp_kj_distance_h1", 100),
                 "_ombra_mod_ts": camp_mod_ts,
             }
@@ -2502,6 +2642,7 @@ def esegui_ciclo_ombra(prezzi_live, candele_appena_chiuse):
                 "min_body": min_body,
                 "pip_value": pip_val,
                 "auto_restart": False,
+                "atr21_pips": atr21_om,
                 "tp_kj_distance_h1": CONFIG_STRUMENTI[nome].get("tp_kj_distance_h1", 100)
             })
 
@@ -2576,7 +2717,8 @@ def esegui_ciclo_ombra(prezzi_live, candele_appena_chiuse):
                 closed_core, close_px, rev_reason, core_pnl_eur = processa_eventi_ombra(oid, camp, engine, ev_live, prezzi_live, dec, tf)
                 changed = True
                 if closed_core:
-                    motivo = _formatta_motivo_chiusura_ombra(rev_reason)
+                    par_om, buf_om = calcola_parametri_stop_tf(tf, engine.config.get("atr21_pips"))
+                    motivo = _formatta_motivo_chiusura_ombra(rev_reason, buf_p=buf_om, paracadute_p=par_om)
                     chiudi_ombra_su_storico(
                         NOME_CONTO, oid, close_px, motivo, prezzi_live,
                         CONFIG_STRUMENTI, get_eur_rate,
@@ -2609,7 +2751,8 @@ def esegui_ciclo_ombra(prezzi_live, candele_appena_chiuse):
                     closed_core, close_px, rev_reason, core_pnl_eur = processa_eventi_ombra(oid, camp, engine, ev_close, prezzi_live, dec, tf)
                     changed = True
                     if closed_core:
-                        motivo = _formatta_motivo_chiusura_ombra(rev_reason)
+                        par_om, buf_om = calcola_parametri_stop_tf(tf, engine.config.get("atr21_pips"))
+                        motivo = _formatta_motivo_chiusura_ombra(rev_reason, buf_p=buf_om, paracadute_p=par_om)
                         chiudi_ombra_su_storico(
                             NOME_CONTO, oid, close_px, motivo, prezzi_live,
                             CONFIG_STRUMENTI, get_eur_rate,
@@ -2768,6 +2911,7 @@ def esegui_ciclo_trend():
         min_body = dati.get("min_body", 10)
         auto_restart = dati.get("auto_restart", True)
         incrementi_attivi = bool(dati.get("incrementi_attivi", True))
+        anti_frullo_attivo = bool(dati.get("anti_frullo_attivo", True))
         direzione = dati.get("direzione", "LONG")
         stato_corrente = dati.get("stato", "FLAT") # "FLAT", "LONG", "SHORT"
         valuta = CONFIG_STRUMENTI[nome]["valuta"]
@@ -2776,6 +2920,11 @@ def esegui_ciclo_trend():
         is_attivo = dati.get("attivo", False)
         trigger_attivo = dati.get("trigger_start_attivo", False)
         candele_locali = carica_candele_locali(nome, tf)
+        atr21_val = dati.get("current_atr21")
+        if candele_locali:
+            atr_raw = calcola_atr_da_candele(candele_locali, periods=21)
+            if atr_raw is not None and CONFIG_STRUMENTI[nome]["moltiplicatore"]:
+                atr21_val = round(atr_raw / CONFIG_STRUMENTI[nome]["moltiplicatore"], 1)
 
         if not is_attivo and not trigger_attivo:
             # Salvaguardia: se ci sono posizioni reali aperte su IG per questo strumento e non è richiesta la chiusura,
@@ -2919,9 +3068,18 @@ def esegui_ciclo_trend():
                 "max_entry_delay": 5,
                 "auto_restart": auto_restart,
                 "incrementi_attivi": incrementi_attivi,
+                "anti_frullo_attivo": anti_frullo_attivo,
+                "atr21_pips": atr21_val,
                 "tp_kj_distance_h1": CONFIG_STRUMENTI[nome].get("tp_kj_distance_h1", 100)
             }
             stato_motore.motori[nome] = CoreEngine(cfg)
+            stato_motore.motori[nome].af_level = int(dati.get("af_level", 0) or 0)
+            stato_motore.motori[nome].af_box_low = dati.get("af_box_low")
+            stato_motore.motori[nome].af_box_high = dati.get("af_box_high")
+            stato_motore.motori[nome].af_box_kj_ref = dati.get("af_box_kj_ref")
+            stato_motore.motori[nome].af_flat_candles = int(dati.get("af_flat_candles", 0) or 0)
+            stato_motore.motori[nome].af_probe_active = bool(dati.get("af_probe_active", False))
+            stato_motore.motori[nome].af_entry_stop_price = dati.get("af_entry_stop_price")
         else:
             prev_inc_att = stato_motore.motori[nome].config.get("incrementi_attivi", True)
             stato_motore.motori[nome].config["nome"] = nome
@@ -2934,6 +3092,8 @@ def esegui_ciclo_trend():
             stato_motore.motori[nome].config["max_kj_distance"] = 30.0
             stato_motore.motori[nome].config["auto_restart"] = auto_restart
             stato_motore.motori[nome].config["incrementi_attivi"] = incrementi_attivi
+            stato_motore.motori[nome].config["anti_frullo_attivo"] = anti_frullo_attivo
+            stato_motore.motori[nome].config["atr21_pips"] = atr21_val
             stato_motore.motori[nome].config["tp_kj_distance_h1"] = CONFIG_STRUMENTI[nome].get("tp_kj_distance_h1", 100)
             if stato_motore.motori[nome].is_running and bool(prev_inc_att) != incrementi_attivi:
                 stato_msg_inc = (
@@ -2947,55 +3107,10 @@ def esegui_ciclo_trend():
         
         # Sincronizza posizioni da memoria se engine è vuoto ma in memoria ci sono posizioni
         if not engine.is_running and stato_corrente in ("LONG", "SHORT"):
-            pos_core = dati.get("posizioni_core", [])
-            pos_incr = dati.get("posizioni_incr", [])
-            if pos_core:
+            if dati.get("posizioni_core", []):
                 engine.is_running = True
                 engine.current_direction = stato_corrente
-                for c_d in pos_core:
-                    dir_pos = c_d.get("direction", stato_corrente)
-                    pos = engine.pm.open_core(c_d.get("entry", 0), c_d.get("size", 1), dir_pos)
-                    pos.ticket = c_d.get("ticket")
-                    pos.opened_at = c_d.get("opened_at", 0)
-                for i_d in pos_incr:
-                    dir_pos = i_d.get("direction", stato_corrente)
-                    pos = engine.pm.open_increment(
-                        i_d.get("entry", 0),
-                        i_d.get("size", 1),
-                        dir_pos,
-                        ticket=i_d.get("ticket"),
-                        highest_price=i_d.get("highest_price"),
-                        lowest_price=i_d.get("lowest_price"),
-                        be_active=i_d.get("be_active", False),
-                        sl_price=i_d.get("sl_price")
-                    )
-                    pos.ticket = i_d.get("ticket")
-                engine.trailing_sl_incr = dati.get("trailing_sl_incr")
-                engine.trailing_sl_core = dati.get("trailing_sl_core")
-                engine.signal_candle_active = dati.get("signal_candle_active", False)
-                engine.signal_stop_price = dati.get("signal_stop_price")
-                engine.signal_candle_tk_active = dati.get("signal_candle_tk_active", False)
-                engine.signal_stop_price_tk = dati.get("signal_stop_price_tk")
-                engine.current_tk = dati.get("current_tk")
-                engine.current_kj = dati.get("current_kj")
-                engine.core_ref_line = dati.get("core_ref_line", "KJ")
-                engine.core_ref_value = dati.get("core_ref_value")
-
-                
-                # Inizializzazione rapida al boot dall'ultima candela locale se i trailing non sono ancora in memoria
-                c_loc = carica_candele_locali(nome, tf)
-                if c_loc:
-                    try:
-                        last_c = c_loc[-1]
-                        c_close = (last_c['closePrice']['bid'] + last_c['closePrice']['ask']) / 2
-                        pip_val = CONFIG_STRUMENTI[nome]["moltiplicatore"]
-                        
-                        # Core libera da Trailing Stop su tutti i TF: protetta unicamente da Kijun naturale e Candela Segnale
-                        pass
-
-
-                    except Exception:
-                        pass
+                _sync_engine_state_from_mem(engine, dati, stato_corrente)
 
         # -------------------------------------------------------------
         # RICONCILIAZIONE AUTOMATICA BIDIREZIONALE CON POSIZIONI REALI SU IG
@@ -3093,22 +3208,27 @@ def esegui_ciclo_trend():
                     dati["direzione"] = dir_core_str
                     dati["tipo_strategia"] = "TREND"
                 else:
-                    # Il motore ha già una Core: controlla se il ticket è ancora aperto su IG
-                    if engine.pm.core_position and engine.pm.core_position.ticket:
-                        if engine.pm.core_position.ticket not in ticket_aperti_epic:
+                    # Il motore ha già una Core: controlla se i ticket Core sono ancora aperti su IG
+                    for lg_c in list(engine.pm.get_all_core_positions()):
+                        if lg_c.ticket and lg_c.ticket not in ticket_aperti_epic:
                             pnl_txt = ""
                             if px_live and isinstance(px_live, (int, float)):
-                                pts = (engine.pm.core_position.entry_price - px_live)/mult if engine.pm.core_position.direction == "SHORT" else (px_live - engine.pm.core_position.entry_price)/mult
+                                pts = (lg_c.entry_price - px_live)/mult if lg_c.direction == "SHORT" else (px_live - lg_c.entry_price)/mult
                                 rate = get_conversion_rate(valuta, prezzi_live)
-                                pnl_est = pts * engine.pm.core_position.size * valore_punto * rate
+                                pnl_est = pts * lg_c.size * valore_punto * rate
                                 pnl_txt = f" [PnL: {pnl_est:+.0f} €]"
-                            msg = f"🛑 Manual IG: Close Core {engine.pm.core_position.direction} ({engine.pm.core_position.size}){pnl_txt}"
+                            msg = f"🛑 Manual IG: Close Core {lg_c.direction} ({lg_c.size}){pnl_txt}"
                             storico.append(f"[{ora_str}] {msg}")
-                            print_log(nome, f"ℹ️ Rilevata chiusura manuale Core ({engine.pm.core_position.ticket}) su IG. Posizione rimossa dal live.")
-                            old_t = engine.pm.core_position.ticket
-                            rimuovi_deal_trend(None, epic, old_t, label=f"{nome} Manual/SL Close Core")
-                            engine.pm.core_position = None
-                            engine.trailing_sl_core = None
+                            print_log(nome, f"ℹ️ Rilevata chiusura manuale Core ({lg_c.ticket}) su IG. Posizione rimossa dal live.")
+                            rimuovi_deal_trend(None, epic, lg_c.ticket, label=f"{nome} Manual/SL Close Core")
+                            if lg_c is engine.pm.core_position:
+                                if engine.pm.core_extra_positions:
+                                    engine.pm.core_position = engine.pm.core_extra_positions.pop(0)
+                                else:
+                                    engine.pm.core_position = None
+                                    engine.trailing_sl_core = None
+                            elif lg_c in engine.pm.core_extra_positions:
+                                engine.pm.core_extra_positions.remove(lg_c)
                             storico_aggiornato = True
                     
                     # Verifica incrementi
@@ -3209,12 +3329,14 @@ def esegui_ciclo_trend():
                         msg = f"ℹ️ Riconciliazione IG: Chiusura {nome} confermata a FLAT."
                     print_log(nome, msg)
                     storico.append(f"[{ora_str}] {msg}")
-                    if core_p and core_p.ticket:
-                        rimuovi_deal_trend(None, epic, core_p.ticket, label=f"{nome} Reset to FLAT Core")
+                    for core_p_rm in engine.pm.get_all_core_positions():
+                        if core_p_rm.ticket:
+                            rimuovi_deal_trend(None, epic, core_p_rm.ticket, label=f"{nome} Reset to FLAT Core")
                     for inc in engine.pm.increments:
                         if inc.ticket:
                             rimuovi_deal_trend(None, epic, inc.ticket, label=f"{nome} Reset to FLAT Incr")
                     engine.pm.core_position = None
+                    engine.pm.core_extra_positions = []
                     engine.pm.increments = []
                     engine.trailing_sl_core = None
                     engine.trailing_sl_incr = None
@@ -3224,7 +3346,7 @@ def esegui_ciclo_trend():
                     storico_aggiornato = True
             
             if storico_aggiornato:
-                core_dict = [engine.pm.core_position.to_dict()] if engine.pm.core_position else []
+                core_dict = [p.to_dict() for p in engine.pm.get_all_core_positions()]
                 incr_dict = [p.to_dict() for p in engine.pm.increments]
                 up_dict = {
                     "posizioni_core": core_dict,
@@ -3233,7 +3355,8 @@ def esegui_ciclo_trend():
                     "trailing_sl_incr": engine.trailing_sl_incr,
                     "signal_candle_active": getattr(engine, "signal_candle_active", False),
                     "signal_stop_price": getattr(engine, "signal_stop_price", None),
-                    "storico_wip_trend": storico[-30:]
+                    "storico_wip_trend": storico[-30:],
+                    **_af_state_dict(engine)
                 }
 
                 if engine.pm.core_position:
@@ -3358,23 +3481,7 @@ def esegui_ciclo_trend():
         if not engine.is_running and (pos_core or pos_incr or (stato_corrente in ("LONG", "SHORT")) or (auto_restart and not trigger_attivo)):
             engine.is_running = True
             engine.current_direction = stato_corrente if stato_corrente in ("LONG", "SHORT") else ("FLAT" if auto_restart else direzione)
-            for c_d in pos_core:
-                dir_pos = c_d.get("direction", engine.current_direction)
-                pos = engine.pm.open_core(c_d.get("entry", 0), c_d.get("size", 1), dir_pos)
-                pos.ticket = c_d.get("ticket")
-            for i_d in pos_incr:
-                dir_pos = i_d.get("direction", engine.current_direction)
-                pos = engine.pm.open_increment(
-                    i_d.get("entry", 0),
-                    i_d.get("size", 1),
-                    dir_pos,
-                    ticket=i_d.get("ticket"),
-                    highest_price=i_d.get("highest_price"),
-                    lowest_price=i_d.get("lowest_price"),
-                    be_active=i_d.get("be_active", False),
-                    sl_price=i_d.get("sl_price")
-                )
-                pos.ticket = i_d.get("ticket")
+            _sync_engine_state_from_mem(engine, dati, engine.current_direction)
 
         valuta = CONFIG_STRUMENTI[nome]["valuta"]
         dec = CONFIG_STRUMENTI[nome]["decimali"]
@@ -3506,6 +3613,7 @@ def esegui_ciclo_trend():
                     continue
 
             pos = engine.start(px_start, direzione)
+            engine.reset_anti_frullo()
             ok, real_lvl, deal_id = invia_ordine_mercato(nome, epic, valuta, direzione, size_i, headers, dec, etichetta="[CORE]")
             if ok:
                 pos.entry_price = real_lvl if real_lvl else px_start

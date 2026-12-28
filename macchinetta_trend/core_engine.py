@@ -7,6 +7,37 @@ except (ImportError, ModuleNotFoundError):
         from .position_manager import PositionManager
 from collections import deque
 
+
+def calcola_parametri_stop_tf(timeframe, atr21_pips=None):
+    """
+    Restituisce (paracadute_pips, signal_buffer_pips) in base a Timeframe e ATR21:
+    - H1 (e TF inferiori): fisso (10p paracadute, 5p candela segnale)
+    - H4: ATR21 con min/max (paracadute 0.70*ATR21 in [15, 30], segnale 0.25*ATR21 in [6, 12]; fallback 20 / 10)
+    - D1: ATR21 con min/max (paracadute 0.45*ATR21 in [25, 55], segnale 0.20*ATR21 in [10, 22]; fallback 40 / 20)
+    """
+    tf_val = str(timeframe or "HOUR").upper()
+    atr_f = None
+    if atr21_pips is not None:
+        try:
+            v = float(atr21_pips)
+            if v > 0:
+                atr_f = v
+        except (TypeError, ValueError):
+            pass
+
+    if "HOUR_4" in tf_val or "H4" in tf_val:
+        if atr_f is not None:
+            return max(15, min(30, int(round(0.70 * atr_f)))), max(6, min(12, int(round(0.25 * atr_f))))
+        return 20, 10
+
+    if "DAY" in tf_val or "D1" in tf_val or tf_val == "D":
+        if atr_f is not None:
+            return max(25, min(55, int(round(0.45 * atr_f)))), max(10, min(22, int(round(0.20 * atr_f))))
+        return 40, 20
+
+    return 10, 5
+
+
 class Candle:
     def __init__(self, open_p, high_p, low_p, close_p):
         self.open = float(open_p)
@@ -48,6 +79,25 @@ class CoreEngine:
         self.signal_stop_price_tk = None     # Livello di stop confermato Incrementi (Minimo - 5p per LONG, Massimo + 5p per SHORT)
         self.core_ref_line = "KJ"            # "KJ" (default) oppure "TK" se forbice > soglia
         self.core_ref_value = None           # Valore del livello attivo
+
+        # Stato Anti-Frullo progressivo (Livello 0=Normale, 1=Sonda 25%, 2=Box Breakout)
+        self.af_level = 0
+        self.af_box_low = None
+        self.af_box_high = None
+        self.af_box_kj_ref = None
+        self.af_flat_candles = 0
+        self.af_probe_active = False
+        self.af_entry_stop_price = None
+
+    def reset_anti_frullo(self):
+        """Azzera lo stato Anti-Frullo tornando al comportamento normale."""
+        self.af_level = 0
+        self.af_box_low = None
+        self.af_box_high = None
+        self.af_box_kj_ref = None
+        self.af_flat_candles = 0
+        self.af_probe_active = False
+        self.af_entry_stop_price = None
         
     def reset(self):
         """Resetta lo stato della macchinetta."""
@@ -64,13 +114,14 @@ class CoreEngine:
         self.signal_stop_price_tk = None
         self.core_ref_line = "KJ"
         self.core_ref_value = None
+        self.reset_anti_frullo()
         # NOTA: le candele (lo storico) NON vengono resettate perché servono agli indicatori!
 
     def seed_history(self, candles_list):
         """Popola lo storico iniziale prima dell'avvio."""
         self.candles = candles_list
 
-    def start(self, current_price, direction="LONG"):
+    def start(self, current_price, direction="LONG", size_override=None):
         """Inizializza la macchinetta entrando a mercato con la Core nella direzione specificata."""
         self.is_running = True
         self.current_direction = direction
@@ -81,8 +132,9 @@ class CoreEngine:
         self.signal_stop_price_tk = None
         self.core_ref_line = "KJ"
         self.core_ref_value = None
-        pos = self.pm.open_core(current_price, self.config.get("size_i"), direction)
-        print(f"START: Eseguita Core a Mercato {direction} a Prezzo={current_price}")
+        sz_use = size_override if size_override is not None else self.config.get("size_i")
+        pos = self.pm.open_core(current_price, sz_use, direction)
+        print(f"START: Eseguita Core a Mercato {direction} ({sz_use}) a Prezzo={current_price}")
         return pos
 
 
@@ -138,6 +190,41 @@ class CoreEngine:
         min_dist_incr = self.config.get("min_dist_incr_pips", 10)
         min_body = self.config.get("min_body_pips", 1)
         return tolleranza_tk, max_dist_tk, min_dist_incr, min_body
+
+    def _calculate_atr21_pips(self, periods=21):
+        """Calcola l'ATR(21) di Wilder in pip dalle candele caricate."""
+        if not self.candles or len(self.candles) < 2:
+            return None
+        pip_val = self.config.get("pip_value") or 0.0001
+        trs = []
+        for i in range(1, len(self.candles)):
+            c_cur = self.candles[i]
+            c_prv = self.candles[i - 1]
+            if 0 < c_cur.high < 1e8 and 0 < c_cur.low < 1e8 and 0 < c_prv.close < 1e8:
+                tr = max(c_cur.high - c_cur.low, abs(c_cur.high - c_prv.close), abs(c_cur.low - c_prv.close))
+                trs.append(tr)
+        if len(trs) < min(periods, 10):
+            return None
+        p_eff = min(periods, len(trs))
+        atr_w = sum(trs[:p_eff]) / float(p_eff)
+        for tr in trs[p_eff:]:
+            atr_w = (atr_w * (periods - 1) + tr) / float(periods)
+        return atr_w / pip_val
+
+    def _get_stop_params_pips(self):
+        """Restituisce (sl_core_pips, sl_incr_pips, signal_buf_pips) secondo TF e ATR21."""
+        atr_pips = self.config.get("atr21_pips")
+        if atr_pips is None:
+            atr_pips = self._calculate_atr21_pips()
+        p_def, s_def = calcola_parametri_stop_tf(self.config.get("timeframe", "HOUR"), atr_pips)
+        sl_core = self.config.get("sl_core_paracadute_pips")
+        sl_incr = self.config.get("sl_incr_paracadute_pips")
+        sig_buf = self.config.get("signal_candle_buffer_pips")
+        return (
+            p_def if sl_core is None else sl_core,
+            p_def if sl_incr is None else sl_incr,
+            s_def if sig_buf is None else sig_buf,
+        )
 
     def _get_core_switch_threshold_pips(self):
         """Restituisce la soglia di distanza KJ-TK in pip per attivare lo switch Core su TK: H1=40, H4=70, Daily=100."""
@@ -199,6 +286,42 @@ class CoreEngine:
         min_body_price = min_body * pip_val
         size_max = self.config.get("size_max") or self.config.get("size_f", 10)
         core_trailing_pips = self._get_core_trailing_pips()
+        sl_core_pips, _, sig_buf_pips = self._get_stop_params_pips()
+
+        # --- CONFERMA TREND / PROMOZIONE SONDA ANTI-FRULLO ---
+        if self.current_direction in ("LONG", "SHORT") and self.pm.get_all_core_positions():
+            core_legs = self.pm.get_all_core_positions()
+            tot_c_sz = sum(float(lg.size or 0) for lg in core_legs)
+            core_entry_w = (sum(float(lg.entry_price or 0) * float(lg.size or 0) for lg in core_legs) / tot_c_sz) if tot_c_sz > 0 else 0.0
+            conf_ok = False
+            if core_entry_w > 0:
+                if self.current_direction == "LONG":
+                    conf_ok = (closed_candle.is_green() and c_close > ref_core and c_close > tk and (c_close - core_entry_w) >= (sig_buf_pips * pip_val))
+                else:
+                    conf_ok = (closed_candle.is_red() and c_close < ref_core and c_close < tk and (core_entry_w - c_close) >= (sig_buf_pips * pip_val))
+            if conf_ok:
+                if self.af_entry_stop_price is not None:
+                    self.af_entry_stop_price = None
+                    events.append({"type": "af_entry_stop_cleared", "direction": self.current_direction, "price": exec_price})
+                if self.af_probe_active:
+                    target_sz = float(self.config.get("size_i", 1) or 1)
+                    add_sz = max(0.0, target_sz - tot_c_sz)
+                    if abs(add_sz - round(add_sz)) < 1e-6:
+                        add_sz = int(round(add_sz))
+                    self.af_probe_active = False
+                    self.reset_anti_frullo()
+                    if add_sz > 0:
+                        leg = self.pm.add_core_leg(exec_price, add_sz, self.current_direction)
+                        events.append({
+                            "type": "probe_promote",
+                            "direction": self.current_direction,
+                            "add_size": add_sz,
+                            "target_size": target_sz,
+                            "price": exec_price,
+                            "position": leg,
+                        })
+                elif self.af_level > 0:
+                    self.reset_anti_frullo()
         
         # ==========================================
         # LOGICA BI-DIREZIONALE (STOP & REVERSE)
@@ -208,8 +331,8 @@ class CoreEngine:
             # --- USCITE E REVERSAL LONG ---
             # La Core corre libera ed è protetta dalla linea di riferimento attiva (KJ55 o TK21 se forbice > soglia)
             if c_close < ref_core:
-                # Chiusura sotto linea guida Core: Candela Segnale! Imposta stop a Minimo - 5 pip
-                stop_livello = closed_candle.low - (5 * pip_val)
+                # Chiusura sotto linea guida Core: Candela Segnale! Imposta stop a Minimo - sig_buf_pips
+                stop_livello = closed_candle.low - (sig_buf_pips * pip_val)
                 if self.signal_candle_active and self.signal_stop_price is not None:
                     self.signal_stop_price = min(self.signal_stop_price, stop_livello)
                 else:
@@ -221,7 +344,8 @@ class CoreEngine:
                     "stop_price": self.signal_stop_price,
                     "candle_low": closed_candle.low,
                     "ref_line": ref_line,
-                    "ref_value": ref_core
+                    "ref_value": ref_core,
+                    "buffer_pips": sig_buf_pips
                 })
             else:
                 # c_close >= ref_core: prezzo sopra linea guida, eventuale Candela Segnale azzerata
@@ -232,8 +356,8 @@ class CoreEngine:
                 # Gestione Stop Loss Incrementi: Candela Segnale TK
                 if len(self.pm.increments) > 0:
                     if c_close < tk:
-                        # Chiusura sotto Tenkan: Candela Segnale TK! Imposta stop a Minimo - 5 pip
-                        stop_livello_tk = closed_candle.low - (5 * pip_val)
+                        # Chiusura sotto Tenkan: Candela Segnale TK! Imposta stop a Minimo - sig_buf_pips
+                        stop_livello_tk = closed_candle.low - (sig_buf_pips * pip_val)
                         if self.signal_candle_tk_active and self.signal_stop_price_tk is not None:
                             self.signal_stop_price_tk = min(self.signal_stop_price_tk, stop_livello_tk)
                         else:
@@ -244,7 +368,8 @@ class CoreEngine:
                             "direction": "LONG",
                             "stop_price": self.signal_stop_price_tk,
                             "candle_low": closed_candle.low,
-                            "tk": tk
+                            "tk": tk,
+                            "buffer_pips": sig_buf_pips
                         })
                     else:
                         # c_close >= tk: prezzo rientrato sopra TK, eventuale Candela Segnale TK azzerata
@@ -325,8 +450,8 @@ class CoreEngine:
             # La Core corre libera ed è protetta dalla linea di riferimento attiva (KJ55 o TK21 se forbice > soglia)
             ref_core = ref_value if ref_value is not None else kj
             if c_close > ref_core:
-                # Chiusura sopra linea guida Core: Candela Segnale! Imposta stop a Massimo + 5 pip
-                stop_livello = closed_candle.high + (5 * pip_val)
+                # Chiusura sopra linea guida Core: Candela Segnale! Imposta stop a Massimo + sig_buf_pips
+                stop_livello = closed_candle.high + (sig_buf_pips * pip_val)
                 if self.signal_candle_active and self.signal_stop_price is not None:
                     self.signal_stop_price = max(self.signal_stop_price, stop_livello)
                 else:
@@ -338,7 +463,8 @@ class CoreEngine:
                     "stop_price": self.signal_stop_price,
                     "candle_high": closed_candle.high,
                     "ref_line": ref_line,
-                    "ref_value": ref_core
+                    "ref_value": ref_core,
+                    "buffer_pips": sig_buf_pips
                 })
             else:
                 # c_close <= ref_core: prezzo rientrato sotto linea guida, eventuale Candela Segnale azzerata
@@ -349,8 +475,8 @@ class CoreEngine:
                 # Gestione Stop Loss Incrementi: Candela Segnale TK
                 if len(self.pm.increments) > 0:
                     if c_close > tk:
-                        # Chiusura sopra Tenkan: Candela Segnale TK! Imposta stop a Massimo + 5 pip
-                        stop_livello_tk = closed_candle.high + (5 * pip_val)
+                        # Chiusura sopra Tenkan: Candela Segnale TK! Imposta stop a Massimo + sig_buf_pips
+                        stop_livello_tk = closed_candle.high + (sig_buf_pips * pip_val)
                         if self.signal_candle_tk_active and self.signal_stop_price_tk is not None:
                             self.signal_stop_price_tk = max(self.signal_stop_price_tk, stop_livello_tk)
                         else:
@@ -361,7 +487,8 @@ class CoreEngine:
                             "direction": "SHORT",
                             "stop_price": self.signal_stop_price_tk,
                             "candle_high": closed_candle.high,
-                            "tk": tk
+                            "tk": tk,
+                            "buffer_pips": sig_buf_pips
                         })
                     else:
                         # c_close in zona TK o sotto: eventuale Candela Segnale TK azzerata
@@ -437,51 +564,161 @@ class CoreEngine:
                 else:
                     self.retracement_start_price = None
 
-        # --- VALUTAZIONE INGRESSO DA STATO FLAT (AUTO-RESTART) ---
+        # --- VALUTAZIONE INGRESSO DA STATO FLAT (AUTO-RESTART + ANTI-FRULLO) ---
         if self.current_direction == "FLAT":
             if not self.config.get("auto_restart", False):
                 return events
 
+            af_enabled = bool(self.config.get("anti_frullo_attivo", True))
+            if not af_enabled and self.af_level > 0:
+                self.reset_anti_frullo()
+
+            pip_val = self.config.get("pip_value") or 0.0001
+            sl_core_pips, _, sig_buf_pips = self._get_stop_params_pips()
+
+            # Decadimento automatico box obsoleto se KJ o il tempo si allontanano molto dalla zona frullo
+            if af_enabled and self.af_level >= 1:
+                self.af_flat_candles += 1
+                max_shift = max(40.0, 2.5 * float(sl_core_pips)) * pip_val
+                if (self.af_box_kj_ref is not None and abs(kj - self.af_box_kj_ref) > max_shift) or self.af_flat_candles > 24:
+                    self.reset_anti_frullo()
+
+            def _clean_sz(v):
+                fv = float(v or 1)
+                return int(round(fv)) if abs(fv - round(fv)) < 1e-6 else round(fv, 2)
+
+            def _fire_auto_start(dir_trig, reason_lbl, force_full=False):
+                full_sz = _clean_sz(self.config.get("size_i", 1))
+                if af_enabled and self.af_level == 1 and not force_full:
+                    probe_sz = max(1, int(round(full_sz * 0.25))) if isinstance(full_sz, int) else round(max(0.1, full_sz * 0.25), 2)
+                    self.af_probe_active = (probe_sz < full_sz)
+                    self.af_entry_stop_price = (exec_price - (sl_core_pips * pip_val)) if dir_trig == "LONG" else (exec_price + (sl_core_pips * pip_val))
+                    entry_sz_use = probe_sz
+                elif af_enabled and self.af_level == 2 and force_full:
+                    self.af_probe_active = False
+                    self.af_entry_stop_price = (exec_price - (sl_core_pips * pip_val)) if dir_trig == "LONG" else (exec_price + (sl_core_pips * pip_val))
+                    entry_sz_use = full_sz
+                else:
+                    self.af_probe_active = False
+                    self.af_entry_stop_price = None
+                    entry_sz_use = full_sz
+                self.start(exec_price, dir_trig, size_override=entry_sz_use)
+                events.append({
+                    "type": "auto_start",
+                    "direction": dir_trig,
+                    "price": exec_price,
+                    "size": entry_sz_use,
+                    "is_probe": self.af_probe_active,
+                    "af_level": self.af_level,
+                    "entry_stop_price": self.af_entry_stop_price,
+                    "reason": reason_lbl,
+                })
+                self.active_signal = None
+                self.signal_candles_elapsed = 0
+
+            # Livello 2: Modalita Box Breakout Anti-Frullo (zero ingressi dentro il laterale!)
+            if af_enabled and self.af_level == 2 and self.af_box_low is not None and self.af_box_high is not None:
+                min_brk_body = max(3.0, float(sig_buf_pips) * 0.6) * pip_val
+                brk_max_dist = max(45.0, float(sl_core_pips) * 2.5) * pip_val
+                brk_long = (
+                    c_close > self.af_box_high
+                    and c_close > kj and c_close > tk
+                    and (c_close - closed_candle.open) >= (min_brk_body - 1e-7)
+                    and abs(exec_price - kj) <= brk_max_dist
+                )
+                brk_short = (
+                    c_close < self.af_box_low
+                    and c_close < kj and c_close < tk
+                    and (closed_candle.open - c_close) >= (min_brk_body - 1e-7)
+                    and abs(kj - exec_price) <= brk_max_dist
+                )
+                if brk_long or brk_short:
+                    _fire_auto_start("LONG" if brk_long else "SHORT", "anti_frullo_box_breakout", force_full=True)
+                else:
+                    self.active_signal = None
+                    self.signal_candles_elapsed = 0
+                return events
+
+            # Livello 0 (Normale) o Livello 1 (Sonda 25%)
             is_long_cond = c_close > kj and closed_candle.is_green()
             is_short_cond = c_close < kj and closed_candle.is_red()
-            
-            pip_val = self.config.get("pip_value") or 0.0001
             max_dist = (self.config.get("max_kj_distance") or 30.0) * pip_val
             max_delay = self.config.get("max_entry_delay") or 5
-            
+
             if is_long_cond:
                 if self.active_signal != "LONG":
                     self.active_signal = "LONG"
                     self.signal_candles_elapsed = 0
                 self.signal_candles_elapsed += 1
-                
-                if abs(exec_price - kj) <= max_dist:
-                    if self.signal_candles_elapsed <= max_delay:
-                        self.start(exec_price, "LONG")
-                        reason = "rottura_kj_candela_verde"
-                        events.append({"type": "auto_start", "direction": "LONG", "price": exec_price, "reason": reason})
-                        self.active_signal = None
-                        self.signal_candles_elapsed = 0
-            
+                if abs(exec_price - kj) <= max_dist and self.signal_candles_elapsed <= max_delay:
+                    _fire_auto_start("LONG", "rottura_kj_candela_verde")
             elif is_short_cond:
                 if self.active_signal != "SHORT":
                     self.active_signal = "SHORT"
                     self.signal_candles_elapsed = 0
                 self.signal_candles_elapsed += 1
-                
-                if abs(kj - exec_price) <= max_dist:
-                    if self.signal_candles_elapsed <= max_delay:
-                        self.start(exec_price, "SHORT")
-                        reason = "rottura_kj_candela_rossa"
-                        events.append({"type": "auto_start", "direction": "SHORT", "price": exec_price, "reason": reason})
-                        self.active_signal = None
-                        self.signal_candles_elapsed = 0
-            
+                if abs(kj - exec_price) <= max_dist and self.signal_candles_elapsed <= max_delay:
+                    _fire_auto_start("SHORT", "rottura_kj_candela_rossa")
             else:
-                # Se nessuna delle due condizioni base è vera, il segnale decade e si resetta tutto
                 self.active_signal = None
                 self.signal_candles_elapsed = 0
 
+        return events
+
+    def _handle_core_stop_anti_frullo(self, stop_price, close_ev, ref_core, kj, pip_val, sl_core_pips):
+        """Aggiorna lo stato Anti-Frullo alla chiusura forzata di una Core."""
+        was_probe = bool(self.af_probe_active)
+        self.af_probe_active = False
+        self.af_entry_stop_price = None
+
+        if not self.config.get("auto_restart", False) or not self.config.get("anti_frullo_attivo", True):
+            self.reset_anti_frullo()
+            return
+
+        net_pnl = float((close_ev or {}).get("pnl", 0.0) or 0.0)
+        if net_pnl >= 0:
+            self.reset_anti_frullo()
+            return
+
+        min_half = max(12.0, float(sl_core_pips)) * pip_val
+        max_cap = max(35.0, 2.2 * float(sl_core_pips)) * pip_val
+        recent = self.candles[-6:] if self.candles else []
+        hi_vals = [c.high for c in recent] + [float(stop_price), float(ref_core) + min_half]
+        lo_vals = [c.low for c in recent] + [float(stop_price), float(ref_core) - min_half]
+        cand_hi = min(max(hi_vals), float(ref_core) + max_cap)
+        cand_lo = max(min(lo_vals), float(ref_core) - max_cap)
+
+        if self.af_level == 0 and not was_probe:
+            self.af_level = 1
+            self.af_box_high = cand_hi
+            self.af_box_low = cand_lo
+        else:
+            self.af_level = 2
+            self.af_box_high = min(max(self.af_box_high, cand_hi) if self.af_box_high is not None else cand_hi, float(ref_core) + max_cap)
+            self.af_box_low = max(min(self.af_box_low, cand_lo) if self.af_box_low is not None else cand_lo, float(ref_core) - max_cap)
+
+        self.af_box_kj_ref = kj if kj is not None else ref_core
+        self.af_flat_candles = 0
+
+    def _close_core_on_stop(self, events, current_price, ref_core, kj, pip_val, sl_core_pips, reason, extra=None):
+        """Chiude Core + Incrementi sullo stop live e transiziona a FLAT."""
+        self.trailing_sl_core = None
+        self.trailing_sl_incr = None
+        self.signal_candle_active = False
+        self.signal_stop_price = None
+        self.signal_candle_tk_active = False
+        self.signal_stop_price_tk = None
+        events.extend(self.pm.close_all_increments(current_price))
+        ev = self.pm.close_core(current_price)
+        if ev:
+            events.append(ev)
+        self._handle_core_stop_anti_frullo(current_price, ev, ref_core, kj, pip_val, sl_core_pips)
+        rev = {"type": "reversal", "reason": reason, "new_direction": "FLAT", "price": current_price}
+        if extra:
+            rev.update(extra)
+        events.append(rev)
+        self.current_direction = "FLAT"
+        self.retracement_start_price = None
         return events
 
     def check_live_stops(self, current_price):
@@ -517,45 +754,33 @@ class CoreEngine:
         is_h1 = ("HOUR" in tf_val or "H1" in tf_val) and not ("HOUR_4" in tf_val or "H4" in tf_val)
 
         nome_str = str(self.config.get("nome", "") or self.config.get("symbol", "")).strip().lower()
-        sl_core_pips = self.config.get("sl_core_paracadute_pips", 10)
-        sl_incr_pips = self.config.get("sl_incr_paracadute_pips", 10)
+        sl_core_pips, sl_incr_pips, sig_buf_pips = self._get_stop_params_pips()
 
         if self.current_direction == "LONG":
-            # 1. Stop Loss Core Intracandela (Paracadute): ref_core - 10 pip
+            # 0. Paracadute Iniziale Anti-Frullo dall'ingresso (se attivo finche' non conferma)
+            if self.af_entry_stop_price is not None and current_price <= (self.af_entry_stop_price + 1e-7):
+                return self._close_core_on_stop(
+                    events, current_price, ref_core, kj, pip_val, sl_core_pips,
+                    "live_stop_entry_af", {"paracadute_pips": sl_core_pips}
+                )
+
+            # 1. Stop Loss Core Intracandela (Paracadute): ref_core - sl_core_pips
             sl_core_base = ref_core - (sl_core_pips * pip_val)
             if current_price <= (sl_core_base + 1e-7):
-                self.trailing_sl_core = None
-                self.trailing_sl_incr = None
-                self.signal_candle_active = False
-                self.signal_stop_price = None
-                self.signal_candle_tk_active = False
-                self.signal_stop_price_tk = None
-                events.extend(self.pm.close_all_increments(current_price))
-                ev = self.pm.close_core(current_price)
-                if ev: events.append(ev)
-                events.append({"type": "reversal", "reason": f"live_stop_{ref_line.lower()}", "new_direction": "FLAT", "price": current_price})
-                self.current_direction = "FLAT"
-                self.retracement_start_price = None
-                return events
+                return self._close_core_on_stop(
+                    events, current_price, ref_core, kj, pip_val, sl_core_pips,
+                    f"live_stop_{ref_line.lower()}", {"paracadute_pips": sl_core_pips}
+                )
 
-            # 2. Stop Conferma Candela Segnale Core (Minimo - 5 pip)
+            # 2. Stop Conferma Candela Segnale Core (Minimo - sig_buf_pips)
             if self.signal_candle_active and self.signal_stop_price is not None:
                 if current_price <= (self.signal_stop_price + 1e-7):
-                    self.trailing_sl_core = None
-                    self.trailing_sl_incr = None
-                    self.signal_candle_active = False
-                    self.signal_stop_price = None
-                    self.signal_candle_tk_active = False
-                    self.signal_stop_price_tk = None
-                    events.extend(self.pm.close_all_increments(current_price))
-                    ev = self.pm.close_core(current_price)
-                    if ev: events.append(ev)
-                    events.append({"type": "reversal", "reason": f"live_stop_{ref_line.lower()}_break_min", "new_direction": "FLAT", "price": current_price})
-                    self.current_direction = "FLAT"
-                    self.retracement_start_price = None
-                    return events
+                    return self._close_core_on_stop(
+                        events, current_price, ref_core, kj, pip_val, sl_core_pips,
+                        f"live_stop_{ref_line.lower()}_break_min", {"buffer_pips": sig_buf_pips}
+                    )
 
-            # 3. Stop Loss Incrementi Intracandela: Paracadute TK a TK - 10 pip (SEMPRE ATTIVO)
+            # 3. Stop Loss Incrementi Intracandela: Paracadute TK a TK - sl_incr_pips (SEMPRE ATTIVO)
             if len(self.pm.increments) > 0:
                 sl_incr_base = tk - (sl_incr_pips * pip_val)
                 if current_price <= (sl_incr_base + 1e-7):
@@ -564,10 +789,10 @@ class CoreEngine:
                     chiusure_inc = self.pm.close_all_increments(current_price)
                     if chiusure_inc:
                         events.extend(chiusure_inc)
-                        events.append({"type": "increments_cleared", "reason": "live_stop_tk", "price": current_price})
+                        events.append({"type": "increments_cleared", "reason": "live_stop_tk", "price": current_price, "paracadute_pips": sl_incr_pips})
                     self.retracement_start_price = None
 
-            # 4. Stop Conferma Candela Segnale TK (Minimo - 5 pip) - SEMPRE ATTIVO
+            # 4. Stop Conferma Candela Segnale TK (Minimo - sig_buf_pips) - SEMPRE ATTIVO
             if len(self.pm.increments) > 0 and self.signal_candle_tk_active and self.signal_stop_price_tk is not None:
                 if current_price <= (self.signal_stop_price_tk + 1e-7):
                     self.signal_candle_tk_active = False
@@ -575,7 +800,7 @@ class CoreEngine:
                     chiusure_inc = self.pm.close_all_increments(current_price)
                     if chiusure_inc:
                         events.extend(chiusure_inc)
-                        events.append({"type": "increments_cleared", "reason": "live_stop_tk_break_min", "price": current_price})
+                        events.append({"type": "increments_cleared", "reason": "live_stop_tk_break_min", "price": current_price, "buffer_pips": sig_buf_pips})
                     self.retracement_start_price = None
 
             # 5. Gestione Singolo Incremento (Break-Even e Trailing Stop dinamico continuo, TP fisso rimosso)
@@ -642,41 +867,30 @@ class CoreEngine:
                     self.retracement_start_price = None
 
         elif self.current_direction == "SHORT":
-            # 1. Stop Loss Core Intracandela (Paracadute): ref_core + 10 pip
+            # 0. Paracadute Iniziale Anti-Frullo dall'ingresso (se attivo finche' non conferma)
+            if self.af_entry_stop_price is not None and current_price >= (self.af_entry_stop_price - 1e-7):
+                return self._close_core_on_stop(
+                    events, current_price, ref_core, kj, pip_val, sl_core_pips,
+                    "live_stop_entry_af", {"paracadute_pips": sl_core_pips}
+                )
+
+            # 1. Stop Loss Core Intracandela (Paracadute): ref_core + sl_core_pips
             sl_core_base = ref_core + (sl_core_pips * pip_val)
             if current_price >= (sl_core_base - 1e-7):
-                self.trailing_sl_core = None
-                self.trailing_sl_incr = None
-                self.signal_candle_active = False
-                self.signal_stop_price = None
-                self.signal_candle_tk_active = False
-                self.signal_stop_price_tk = None
-                events.extend(self.pm.close_all_increments(current_price))
-                ev = self.pm.close_core(current_price)
-                if ev: events.append(ev)
-                events.append({"type": "reversal", "reason": f"live_stop_{ref_line.lower()}", "new_direction": "FLAT", "price": current_price})
-                self.current_direction = "FLAT"
-                self.retracement_start_price = None
-                return events
+                return self._close_core_on_stop(
+                    events, current_price, ref_core, kj, pip_val, sl_core_pips,
+                    f"live_stop_{ref_line.lower()}", {"paracadute_pips": sl_core_pips}
+                )
 
-            # 2. Stop Conferma Candela Segnale Core (Massimo + 5 pip)
+            # 2. Stop Conferma Candela Segnale Core (Massimo + sig_buf_pips)
             if self.signal_candle_active and self.signal_stop_price is not None:
                 if current_price >= (self.signal_stop_price - 1e-7):
-                    self.trailing_sl_core = None
-                    self.trailing_sl_incr = None
-                    self.signal_candle_active = False
-                    self.signal_stop_price = None
-                    self.signal_candle_tk_active = False
-                    self.signal_stop_price_tk = None
-                    events.extend(self.pm.close_all_increments(current_price))
-                    ev = self.pm.close_core(current_price)
-                    if ev: events.append(ev)
-                    events.append({"type": "reversal", "reason": f"live_stop_{ref_line.lower()}_break_max", "new_direction": "FLAT", "price": current_price})
-                    self.current_direction = "FLAT"
-                    self.retracement_start_price = None
-                    return events
+                    return self._close_core_on_stop(
+                        events, current_price, ref_core, kj, pip_val, sl_core_pips,
+                        f"live_stop_{ref_line.lower()}_break_max", {"buffer_pips": sig_buf_pips}
+                    )
 
-            # 3. Stop Loss Incrementi Intracandela: Paracadute TK a TK + 10 pip (SEMPRE ATTIVO)
+            # 3. Stop Loss Incrementi Intracandela: Paracadute TK a TK + sl_incr_pips (SEMPRE ATTIVO)
             if len(self.pm.increments) > 0:
                 sl_incr_base = tk + (sl_incr_pips * pip_val)
                 if current_price >= (sl_incr_base - 1e-7):
@@ -685,10 +899,10 @@ class CoreEngine:
                     chiusure_inc = self.pm.close_all_increments(current_price)
                     if chiusure_inc:
                         events.extend(chiusure_inc)
-                        events.append({"type": "increments_cleared", "reason": "live_stop_tk", "price": current_price})
+                        events.append({"type": "increments_cleared", "reason": "live_stop_tk", "price": current_price, "paracadute_pips": sl_incr_pips})
                     self.retracement_start_price = None
 
-            # 4. Stop Conferma Candela Segnale TK (Massimo + 5 pip) - SEMPRE ATTIVO
+            # 4. Stop Conferma Candela Segnale TK (Massimo + sig_buf_pips) - SEMPRE ATTIVO
             if len(self.pm.increments) > 0 and self.signal_candle_tk_active and self.signal_stop_price_tk is not None:
                 if current_price >= (self.signal_stop_price_tk - 1e-7):
                     self.signal_candle_tk_active = False
@@ -696,7 +910,7 @@ class CoreEngine:
                     chiusure_inc = self.pm.close_all_increments(current_price)
                     if chiusure_inc:
                         events.extend(chiusure_inc)
-                        events.append({"type": "increments_cleared", "reason": "live_stop_tk_break_max", "price": current_price})
+                        events.append({"type": "increments_cleared", "reason": "live_stop_tk_break_max", "price": current_price, "buffer_pips": sig_buf_pips})
                     self.retracement_start_price = None
 
             # 5. Gestione Singolo Incremento (Break-Even e Trailing Stop dinamico continuo, TP fisso rimosso)
