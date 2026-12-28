@@ -5756,7 +5756,7 @@ else:
                                 st.error("Inserisci un Prezzo Ingresso Core numerico valido (> 0).")
                             else:
                                 data_rif = f"{val_data.strftime('%Y-%m-%d')} {str(val_ora or '').strip()}".strip()
-                                crea_operazione_ombra(
+                                new_oid, om_meta = crea_operazione_ombra(
                                     conto=conto_selezionato,
                                     nome=sel_strum,
                                     timeframe=tf_mappa[sel_tf_lbl],
@@ -5767,9 +5767,26 @@ else:
                                     size_max=float(val_size_max),
                                     scala=int(val_scala),
                                     min_body=10,
+                                    prezzi_live=prezzi_live,
+                                    config_strumenti=CONFIG_STRUMENTI,
+                                    get_eur_rate_fn=get_eur_rate,
+                                    ricostruisci_storico=True,
+                                    return_meta=True,
                                 )
-                                st.success(f"Operazione Ombra {sel_strum} ({sel_tf_lbl}) {sel_dir} @ {px_num} avviata su {conto_selezionato}.")
-                                st.rerun()
+                                if om_meta.get("core_stopped"):
+                                    dec_st = CONFIG_STRUMENTI.get(sel_strum, {}).get("decimali", 2)
+                                    st_px = om_meta.get("core_stop_price")
+                                    st_px_s = f"{float(st_px):.{dec_st}f}" if st_px is not None else "-"
+                                    st.warning(
+                                        f"⚠️ Simulazione dal {data_rif}: la Core {sel_strum} ({sel_tf_lbl}) avrebbe già preso stop "
+                                        f"({om_meta.get('core_stop_reason')}) il {om_meta.get('core_stop_snap')} @ {st_px_s}. Operazione non avviata."
+                                    )
+                                else:
+                                    extra_m = ""
+                                    if om_meta.get("replayed_candles", 0) > 0:
+                                        extra_m = f" | Ricostruiti: {om_meta.get('open_inc', 0)} Incr in corso, {om_meta.get('closed_inc', 0)} chiusi (Cumulato: {om_meta.get('realized_eur', 0):+.2f} €)"
+                                    st.success(f"Operazione Ombra {sel_strum} ({sel_tf_lbl}) {sel_dir} @ {px_num} avviata su {conto_selezionato}{extra_m}.")
+                                    st.rerun()
 
                     # Storico Ombra Chiuse
                     if chiuse:
@@ -5905,7 +5922,7 @@ else:
                                 st.error("Inserisci un Prezzo Ingresso Core numerico valido (> 0).")
                             else:
                                 data_rif_m = f"{mod_data.strftime('%Y-%m-%d')} {str(mod_ora or '').strip()}".strip()
-                                ok_upd = aggiorna_operazione_ombra(
+                                ok_upd, om_meta_m = aggiorna_operazione_ombra(
                                     conto=conto_selezionato,
                                     oid=sel_oid_mod,
                                     nome=mod_strum,
@@ -5917,9 +5934,25 @@ else:
                                     size_max=float(mod_smax),
                                     scala=int(mod_scala),
                                     min_body=10,
+                                    prezzi_live=prezzi_live,
+                                    config_strumenti=CONFIG_STRUMENTI,
+                                    get_eur_rate_fn=get_eur_rate,
+                                    ricostruisci_storico=True,
+                                    return_meta=True,
                                 )
-                                if ok_upd:
-                                    st.success(f"Operazione Ombra aggiornata e ricalcolata: {mod_strum} ({mod_tf_lbl}) {mod_dir} @ {px_num_m}.")
+                                if om_meta_m.get("core_stopped"):
+                                    dec_st = CONFIG_STRUMENTI.get(mod_strum, {}).get("decimali", 2)
+                                    st_px = om_meta_m.get("core_stop_price")
+                                    st_px_s = f"{float(st_px):.{dec_st}f}" if st_px is not None else "-"
+                                    st.warning(
+                                        f"⚠️ Simulazione dal {data_rif_m}: la Core {mod_strum} ({mod_tf_lbl}) avrebbe già preso stop "
+                                        f"({om_meta_m.get('core_stop_reason')}) il {om_meta_m.get('core_stop_snap')} @ {st_px_s}. Modifica non applicata."
+                                    )
+                                elif ok_upd:
+                                    extra_mm = ""
+                                    if om_meta_m.get("replayed_candles", 0) > 0:
+                                        extra_mm = f" | Ricostruiti: {om_meta_m.get('open_inc', 0)} Incr in corso, {om_meta_m.get('closed_inc', 0)} chiusi (Cumulato: {om_meta_m.get('realized_eur', 0):+.2f} €)"
+                                    st.success(f"Operazione Ombra aggiornata e ricalcolata: {mod_strum} ({mod_tf_lbl}) {mod_dir} @ {px_num_m}{extra_mm}.")
                                     st.rerun()
                                 else:
                                     st.error("Operazione non più trovata tra le attive.")
