@@ -5380,6 +5380,7 @@ else:
                     crea_operazione_ombra,
                     aggiorna_operazione_ombra,
                     chiudi_ombra_su_storico,
+                    elimina_operazione_attiva_ombra,
                     azzera_database_ombra,
                     elimina_storico_ombra,
                     calcola_pnl_eur_ombra,
@@ -5458,7 +5459,7 @@ else:
                 tot_pnl_inc_realizzate_attive = sum(float(det.get("pnl_inc_real_eur", 0) or 0) for det in dettagli_attive.values())
                 tot_pnl_cumulato = round(tot_pnl_storico_chiuse + tot_pnl_inc_realizzate_attive, 2)
 
-                sub_om_pf, sub_om_ins, sub_om_mod = st.tabs(["💼 Pfoglio", "➕ Inserimento", "✏️ Modifica"])
+                sub_om_pf, sub_om_ins, sub_om_mod, sub_om_del = st.tabs(["💼 Pfoglio", "➕ Inserimento", "✏️ Modifica", "🗑️ Cancella"])
 
                 with sub_om_pf:
                     # Tabella riassuntiva compatta per righe e colonne delle Campagne Ombra Attive
@@ -5799,31 +5800,34 @@ else:
                             elimina_storico_ombra(conto_selezionato)
                             st.rerun()
 
+                tf_mappa_om = {"H1": "HOUR", "H4": "HOUR_4", "Daily": "DAY"}
+                tf_rev_om = {"HOUR": "H1", "HOUR_4": "H4", "DAY": "Daily"}
+                oid_list_om = list(attive.keys())
+
+                def _fmt_oid_ombra(oid_k):
+                    c_k = attive.get(oid_k, {})
+                    tf_l = tf_rev_om.get(c_k.get("timeframe", "HOUR"), "H1")
+                    d_k = c_k.get("direzione", "LONG")
+                    sz_k = float(c_k.get("size", 0) or 0)
+                    px_k = float(c_k.get("entry_price", 0) or 0)
+                    dec_k = CONFIG_STRUMENTI.get(c_k.get("nome", ""), {}).get("decimali", 2)
+                    dt_k = str(c_k.get("data_inizio", "") or "")
+                    return f"{c_k.get('nome', '')} [{tf_l}] {d_k} ({sz_k:g}c) @ {px_k:.{dec_k}f} | {dt_k}"
+
                 with sub_om_mod:
                     st.markdown("#### ✏️ Modifica Operazione Ombra in Corso")
                     if not attive:
                         st.info("Nessuna operazione Ombra attiva al momento su questo conto Demo.")
                     else:
                         strumenti_disp_m = list(CONFIG_STRUMENTI.keys())
-                        tf_mappa_m = {"H1": "HOUR", "H4": "HOUR_4", "Daily": "DAY"}
-                        tf_rev_m = {"HOUR": "H1", "HOUR_4": "H4", "DAY": "Daily"}
-
-                        oid_list = list(attive.keys())
-
-                        def _fmt_oid(oid_k):
-                            c_k = attive.get(oid_k, {})
-                            tf_l = tf_rev_m.get(c_k.get("timeframe", "HOUR"), "H1")
-                            d_k = c_k.get("direzione", "LONG")
-                            sz_k = float(c_k.get("size", 0) or 0)
-                            px_k = float(c_k.get("entry_price", 0) or 0)
-                            dec_k = CONFIG_STRUMENTI.get(c_k.get("nome", ""), {}).get("decimali", 2)
-                            dt_k = str(c_k.get("data_inizio", "") or "")
-                            return f"{c_k.get('nome', '')} [{tf_l}] {d_k} ({sz_k:g}c) @ {px_k:.{dec_k}f} | {dt_k}"
+                        tf_mappa_m = tf_mappa_om
+                        tf_rev_m = tf_rev_om
+                        oid_list = oid_list_om
 
                         sel_oid_mod = st.selectbox(
                             "Seleziona operazione Ombra in corso",
                             oid_list,
-                            format_func=_fmt_oid,
+                            format_func=_fmt_oid_ombra,
                             key=f"om_mod_sel_{conto_selezionato}",
                         )
                         camp_sel = attive.get(sel_oid_mod, {})
@@ -5919,6 +5923,56 @@ else:
                                     st.rerun()
                                 else:
                                     st.error("Operazione non più trovata tra le attive.")
+
+                with sub_om_del:
+                    st.markdown("#### 🗑️ Cancella Operazione Ombra in Corso")
+                    if not attive:
+                        st.info("Nessuna operazione Ombra attiva al momento su questo conto Demo.")
+                    else:
+                        sel_oid_del = st.selectbox(
+                            "Seleziona operazione Ombra da cancellare",
+                            oid_list_om,
+                            format_func=_fmt_oid_ombra,
+                            key=f"om_del_sel_{conto_selezionato}",
+                        )
+                        st.caption("Elimina definitivamente l'operazione in corso (doppione o prova) senza registrare alcun P/L nello storico.")
+
+                        conf_key_del = f"om_del_confirm_{conto_selezionato}"
+                        if st.session_state.get(conf_key_del) != sel_oid_del:
+                            if st.button(
+                                "🗑️ Cancella",
+                                key=f"om_btn_del_{conto_selezionato}",
+                                disabled=(not is_operativo),
+                                type="primary",
+                            ):
+                                st.session_state[conf_key_del] = sel_oid_del
+                                st.rerun()
+                        else:
+                            st.warning(f"Confermi di voler eliminare definitivamente: **{_fmt_oid_ombra(sel_oid_del)}**?")
+                            cdel1, cdel2 = st.columns(2)
+                            with cdel1:
+                                if st.button(
+                                    "✅ Conferma Cancellazione",
+                                    key=f"om_btn_del_conf_{conto_selezionato}",
+                                    type="primary",
+                                    use_container_width=True,
+                                    disabled=(not is_operativo),
+                                ):
+                                    ok_del = elimina_operazione_attiva_ombra(conto_selezionato, sel_oid_del)
+                                    st.session_state.pop(conf_key_del, None)
+                                    if ok_del:
+                                        st.success("Operazione Ombra cancellata senza impatto su storico o P/L.")
+                                        st.rerun()
+                                    else:
+                                        st.error("Operazione non più trovata tra le attive.")
+                            with cdel2:
+                                if st.button(
+                                    "✖️ Annulla",
+                                    key=f"om_btn_del_canc_{conto_selezionato}",
+                                    use_container_width=True,
+                                ):
+                                    st.session_state.pop(conf_key_del, None)
+                                    st.rerun()
 
             renderizza_tab_ombra()
 

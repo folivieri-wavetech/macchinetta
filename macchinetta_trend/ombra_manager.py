@@ -413,6 +413,15 @@ def chiudi_ombra_su_storico(
     return salva_ombra(conto, data)
 
 
+def elimina_operazione_attiva_ombra(conto: str, oid: str) -> bool:
+    """Elimina definitivamente un'operazione Ombra attiva senza registrare P/L nello storico."""
+    data = carica_ombra(conto)
+    if oid not in data.get("attive", {}):
+        return False
+    data["attive"].pop(oid, None)
+    return salva_ombra(conto, data)
+
+
 def azzera_database_ombra(conto: str) -> bool:
     """Azzera completamente l'intero database Ombra per il conto (sia attive che chiuse)."""
     data = {"attive": {}, "chiuse": []}
