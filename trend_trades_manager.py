@@ -23,8 +23,8 @@ FILE_MEMORIA_TREND = "memoria_trend.json"
 FILE_MEMORIA = "memoria_parametri.json"
 
 TUTTI_STRUMENTI_TREND = [
-    "AUD/NZD", "CAD/JPY", "EUR/JPY", "GBP/JPY", "GBP/USD", 
-    "USD/CAD", "USD/CHF", "USD/JPY", "Spot Gold", "US 500 Cash", "CHF/JPY"
+    "AUD/NZD", "CAD/JPY", "CHF/JPY", "EUR/JPY", "GBP/JPY", "GBP/USD", 
+    "USD/CAD", "USD/CHF", "USD/JPY", "Spot Gold", "US 500 Cash"
 ]
 
 def _resolve_history_path(conto: str = None) -> str:

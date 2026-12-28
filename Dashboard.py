@@ -84,6 +84,7 @@ import Sistema.auth_manager as auth_manager
 CONFIG_STRUMENTI = {
     "AUD/NZD": {"epic": "CS.D.AUDNZD.MINI.IP", "moltiplicatore": 0.0001, "decimali": 5, "valuta": "NZD", "valore_punto": 1, "margine_unitario": 310, "tp_kj_distance_h1": 100},
     "CAD/JPY": {"epic": "CS.D.CADJPY.MINI.IP", "moltiplicatore": 0.01, "decimali": 3, "valuta": "JPY", "valore_punto": 100, "margine_unitario": 210, "tp_kj_distance_h1": 100},
+    "CHF/JPY": {"epic": "CS.D.CHFJPY.MINI.IP", "moltiplicatore": 0.01, "decimali": 3, "valuta": "JPY", "valore_punto": 100, "margine_unitario": 290, "tp_kj_distance_h1": 100},
     "EUR/JPY": {"epic": "CS.D.EURJPY.MINI.IP", "moltiplicatore": 0.01, "decimali": 3, "valuta": "JPY", "valore_punto": 100, "margine_unitario": 350, "tp_kj_distance_h1": 100},
     "GBP/JPY": {"epic": "CS.D.GBPJPY.MINI.IP", "moltiplicatore": 0.01, "decimali": 3, "valuta": "JPY", "valore_punto": 100, "margine_unitario": 350, "tp_kj_distance_h1": 100},
     "GBP/USD": {"epic": "CS.D.GBPUSD.MINI.IP", "moltiplicatore": 0.0001, "decimali": 5, "valuta": "USD", "valore_punto": 1, "margine_unitario": 400, "tp_kj_distance_h1": 100},
@@ -91,8 +92,7 @@ CONFIG_STRUMENTI = {
     "USD/CHF": {"epic": "CS.D.USDCHF.MINI.IP", "moltiplicatore": 0.0001, "decimali": 5, "valuta": "CHF", "valore_punto": 1, "margine_unitario": 290, "tp_kj_distance_h1": 100},
     "USD/JPY": {"epic": "CS.D.USDJPY.MINI.IP", "moltiplicatore": 0.01, "decimali": 3, "valuta": "JPY", "valore_punto": 100, "margine_unitario": 290, "tp_kj_distance_h1": 100},
     "Spot Gold": {"epic": "CS.D.CFEGOLD.CBE.IP", "moltiplicatore": 1.0, "decimali": 2, "valuta": "EUR", "valore_punto": 1, "margine_unitario": 220, "tp_kj_distance_h1": 200},
-    "US 500 Cash": {"epic": "IX.D.SPTRD.IBE.IP", "moltiplicatore": 1.0, "decimali": 2, "valuta": "EUR", "valore_punto": 1, "margine_unitario": 400, "tp_kj_distance_h1": 100},
-    "CHF/JPY": {"epic": "CS.D.CHFJPY.MINI.IP", "moltiplicatore": 0.01, "decimali": 3, "valuta": "JPY", "valore_punto": 100, "margine_unitario": 290, "tp_kj_distance_h1": 100}
+    "US 500 Cash": {"epic": "IX.D.SPTRD.IBE.IP", "moltiplicatore": 1.0, "decimali": 2, "valuta": "EUR", "valore_punto": 1, "margine_unitario": 400, "tp_kj_distance_h1": 100}
 }
 
 
@@ -1605,13 +1605,15 @@ st.markdown("""
         button[data-testid="stNumberInputStepUp"], button[data-testid="stNumberInputStepDown"] { display: flex !important; }
         div[data-testid="stNumberInputContainer"] { padding-left: 0.2rem !important; padding-right: 0.2rem !important; }
 
-        /* Checkbox Incrementi (Trend) verde erba (#00E676) quando spuntata */
-        div[data-testid="stCheckbox"] label[data-baseweb="checkbox"]:has(input[aria-label="Incrementi"]:checked) > span:first-of-type {
+        /* Checkbox Auto-Restart e Incrementi (Trend) verde erba (#00E676) quando spuntate */
+        div[data-testid="stCheckbox"] label[data-baseweb="checkbox"]:has(input[aria-label="Incrementi"]:checked) > span:first-of-type,
+        div[data-testid="stCheckbox"] label[data-baseweb="checkbox"]:has(input[aria-label="Auto-Restart"]:checked) > span:first-of-type {
             background-color: #00E676 !important;
             border-color: #00E676 !important;
             background-image: url("data:image/svg+xml,%3Csvg width='17' height='13' viewBox='0 0 17 13' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M6.50002 12.6L0.400024 6.60002L2.60002 4.40002L6.50002 8.40002L13.9 0.900024L16.1 3.10002L6.50002 12.6Z' fill='%230b1220'/%3E%3C/svg%3E") !important;
         }
-        div[data-testid="stCheckbox"] label[data-baseweb="checkbox"]:has(input[aria-label="Incrementi"]:checked:focus-visible) > span:first-of-type {
+        div[data-testid="stCheckbox"] label[data-baseweb="checkbox"]:has(input[aria-label="Incrementi"]:checked:focus-visible) > span:first-of-type,
+        div[data-testid="stCheckbox"] label[data-baseweb="checkbox"]:has(input[aria-label="Auto-Restart"]:checked:focus-visible) > span:first-of-type {
             box-shadow: 0 0 0 0.2rem rgba(0, 230, 118, 0.4) !important;
         }
         
@@ -3855,7 +3857,7 @@ else:
                                 symb_comp = "&gt;" if px_live > current_kj else ("&lt;" if px_live < current_kj else "=")
                                 dir_comp = "LONG" if px_live > current_kj else ("SHORT" if px_live < current_kj else "NEUTRO")
                                 st.markdown(f"<div style='font-size: 0.82rem; color: #FFA500; margin-bottom: 4px; white-space: nowrap;'>🟡 <b>Prezzo Live ({px_live:.{dec}f}) {symb_comp} Kijun ({current_kj:.{dec}f}): Direzione {dir_comp}</b></div>", unsafe_allow_html=True)
-                            st.markdown(f"<div style='font-size: 0.76rem; color: #38bdf8; margin-bottom: 6px;'>🛡️ <b>Gestione Core {tf_badge}:</b> Paracadute {par_p_card}p &amp; Segnale {sig_p_card}p (Core libera da TS)</div>", unsafe_allow_html=True)
+                            st.markdown(f"<div style='font-size: 0.71rem; color: #38bdf8; margin-bottom: 6px; white-space: nowrap;'>🛡️ <b>Gestione Core {tf_badge}:</b> Paracadute {par_p_card}p &amp; Segnale {sig_p_card}p (Core libera da TS)</div>", unsafe_allow_html=True)
                             af_lvl_ui = int(dati_salvati.get("af_level", 0) or 0)
                             af_prb_ui = bool(dati_salvati.get("af_probe_active", False))
                             af_esl_ui = dati_salvati.get("af_entry_stop_price")
@@ -6951,8 +6953,8 @@ else:
                     st.caption("Ultimo rilevamento Kijun (KJ55) e Tenkan (TK21) su tutti gli strumenti (3 Timeframe ciascuno - 33 righe)")
                     
                     tutti_strumenti_kj = [
-                        "AUD/NZD", "CAD/JPY", "EUR/JPY", "GBP/JPY", "GBP/USD", 
-                        "USD/CAD", "USD/CHF", "USD/JPY", "Spot Gold", "US 500 Cash", "CHF/JPY"
+                        "AUD/NZD", "CAD/JPY", "CHF/JPY", "EUR/JPY", "GBP/JPY", "GBP/USD", 
+                        "USD/CAD", "USD/CHF", "USD/JPY", "Spot Gold", "US 500 Cash"
                     ]
                     timeframes_kj = ["H1", "H4", "D1"]
                     radar_cached_kj, _ = carica_radar_trend_dash(conto_selezionato)

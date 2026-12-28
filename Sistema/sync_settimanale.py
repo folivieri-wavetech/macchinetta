@@ -25,6 +25,7 @@ sys.stdout.reconfigure(encoding='utf-8')
 CONFIG_STRUMENTI = {
     "AUD/NZD": {"epic": "CS.D.AUDNZD.MINI.IP"},
     "CAD/JPY": {"epic": "CS.D.CADJPY.MINI.IP"},
+    "CHF/JPY": {"epic": "CS.D.CHFJPY.MINI.IP"},
     "EUR/JPY": {"epic": "CS.D.EURJPY.MINI.IP"},
     "GBP/JPY": {"epic": "CS.D.GBPJPY.MINI.IP"},
     "GBP/USD": {"epic": "CS.D.GBPUSD.MINI.IP"},
@@ -32,8 +33,7 @@ CONFIG_STRUMENTI = {
     "USD/CHF": {"epic": "CS.D.USDCHF.MINI.IP"},
     "USD/JPY": {"epic": "CS.D.USDJPY.MINI.IP"},
     "Spot Gold": {"epic": "CS.D.CFEGOLD.CBE.IP"},
-    "US 500 Cash": {"epic": "IX.D.SPTRD.IBE.IP"},
-    "CHF/JPY": {"epic": "CS.D.CHFJPY.MINI.IP"}
+    "US 500 Cash": {"epic": "IX.D.SPTRD.IBE.IP"}
 }
 
 TIMEFRAMES = ["HOUR", "HOUR_4", "DAY"]
