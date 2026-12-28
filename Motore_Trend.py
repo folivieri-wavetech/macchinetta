@@ -1923,6 +1923,22 @@ def _sync_engine_state_from_mem(engine, dati, stato_default="FLAT"):
 
 def processa_eventi_engine(nome, engine, events, epic, valuta, size_i, headers, dec, auto_restart, dati):
     if not events:
+        # Persisti sempre eventuali variazioni dello stato Anti-Frullo in FLAT (es. af_flat_candles o decadimento Box)
+        af_cur = _af_state_dict(engine)
+        af_changed = any(dati.get(k) != v for k, v in af_cur.items())
+        if af_changed:
+            af_up = dict(af_cur)
+            prev_lvl = int(dati.get("af_level", 0) or 0)
+            if prev_lvl >= 1 and af_cur["af_level"] == 0:
+                ora_af = now_it().strftime("%d/%m %H:%M:%S")
+                msg_decad = "📦 Anti-Frullo: Box decaduto (KJ spostata oltre soglia o 24 candele FLAT) -> ritorno a Livello 0 normale."
+                print_log(nome, msg_decad)
+                storico_af = list(dati.get("storico_wip_trend", []))
+                storico_af.append(f"[{ora_af}] {msg_decad}")
+                af_up["storico_wip_trend"] = storico_af[-30:]
+                dati["storico_wip_trend"] = af_up["storico_wip_trend"]
+            aggiorna_memoria(nome, af_up)
+            dati.update(af_up)
         return
     storico = dati.get("storico_wip_trend", [])
     ha_fatto_eventi = False
@@ -1950,8 +1966,14 @@ def processa_eventi_engine(nome, engine, events, epic, valuta, size_i, headers, 
                 if pos_residue_2 > 0:
                     print_log(nome, f"🚨 [BLOCCO REVERSAL] Core {dir_auto} annullata: {pos_residue_2} posizioni ancora bloccate su IG!")
                     invia_notifica(f"🚨 BLOCCO REVERSAL {tf_label}", f"[{nome}] Trovate {pos_residue_2} posizioni residue non chiuse su IG. Auto-Restart bloccato per sicurezza.", "sos")
-                    engine.reset()
-                    aggiorna_memoria(nome, {"stato": "FLAT", "direzione": "", "posizioni_core": [], "posizioni_incr": [], "bancomat_sl": None})
+                    engine.clear_positions_to_flat(keep_anti_frullo=True)
+                    aggiorna_memoria(nome, {
+                        "stato": "FLAT", "direzione": "", "posizioni_core": [], "posizioni_incr": [],
+                        "trailing_sl_core": None, "trailing_sl_incr": None,
+                        "signal_candle_active": False, "signal_stop_price": None,
+                        "signal_candle_tk_active": False, "signal_stop_price_tk": None,
+                        "bancomat_sl": None, **_af_state_dict(engine),
+                    })
                     continue
 
             size_auto = ev.get('size', size_i)
@@ -1985,7 +2007,14 @@ def processa_eventi_engine(nome, engine, events, epic, valuta, size_i, headers, 
                 ha_fatto_eventi = True
                 aggiorna_memoria(nome, {"stato": dir_auto, "direzione": dir_auto})
             else:
-                engine.reset()
+                engine.clear_positions_to_flat(keep_anti_frullo=True)
+                aggiorna_memoria(nome, {
+                    "stato": "FLAT", "direzione": "", "posizioni_core": [], "posizioni_incr": [],
+                    "trailing_sl_core": None, "trailing_sl_incr": None,
+                    "signal_candle_active": False, "signal_stop_price": None,
+                    "signal_candle_tk_active": False, "signal_stop_price_tk": None,
+                    **_af_state_dict(engine),
+                })
                 print_log(nome, "⚠️ Fallito Restart Core.")
                 if core_close_summary:
                     print_log(nome, f"{core_close_summary} ➡️ FLAT")
@@ -2011,6 +2040,10 @@ def processa_eventi_engine(nome, engine, events, epic, valuta, size_i, headers, 
                     if leg_pos in engine.pm.core_extra_positions:
                         engine.pm.core_extra_positions.remove(leg_pos)
                     engine.af_probe_active = True
+                    engine.af_level = max(1, int(dati.get("af_level", 1) or 1))
+                    engine.af_box_low = dati.get("af_box_low")
+                    engine.af_box_high = dati.get("af_box_high")
+                    engine.af_box_kj_ref = dati.get("af_box_kj_ref")
 
         elif tipo == 'af_entry_stop_cleared':
             msg_clr = "🛡️ Conferma Trend: paracadute iniziale d'ingresso sganciato (Core su KJ55 & Candela Segnale)."
@@ -2911,7 +2944,6 @@ def esegui_ciclo_trend():
         min_body = dati.get("min_body", 10)
         auto_restart = dati.get("auto_restart", True)
         incrementi_attivi = bool(dati.get("incrementi_attivi", True))
-        anti_frullo_attivo = bool(dati.get("anti_frullo_attivo", True))
         direzione = dati.get("direzione", "LONG")
         stato_corrente = dati.get("stato", "FLAT") # "FLAT", "LONG", "SHORT"
         valuta = CONFIG_STRUMENTI[nome]["valuta"]
@@ -3068,18 +3100,24 @@ def esegui_ciclo_trend():
                 "max_entry_delay": 5,
                 "auto_restart": auto_restart,
                 "incrementi_attivi": incrementi_attivi,
-                "anti_frullo_attivo": anti_frullo_attivo,
                 "atr21_pips": atr21_val,
                 "tp_kj_distance_h1": CONFIG_STRUMENTI[nome].get("tp_kj_distance_h1", 100)
             }
             stato_motore.motori[nome] = CoreEngine(cfg)
-            stato_motore.motori[nome].af_level = int(dati.get("af_level", 0) or 0)
-            stato_motore.motori[nome].af_box_low = dati.get("af_box_low")
-            stato_motore.motori[nome].af_box_high = dati.get("af_box_high")
-            stato_motore.motori[nome].af_box_kj_ref = dati.get("af_box_kj_ref")
-            stato_motore.motori[nome].af_flat_candles = int(dati.get("af_flat_candles", 0) or 0)
-            stato_motore.motori[nome].af_probe_active = bool(dati.get("af_probe_active", False))
-            stato_motore.motori[nome].af_entry_stop_price = dati.get("af_entry_stop_price")
+            if candele_locali:
+                stato_motore.motori[nome].seed_history(_raw_candele_to_objs(candele_locali[-100:]))
+            if is_attivo and (dati.get("posizioni_core") or dati.get("posizioni_incr") or (stato_corrente in ("LONG", "SHORT")) or (auto_restart and not trigger_attivo)):
+                stato_motore.motori[nome].is_running = True
+                stato_motore.motori[nome].current_direction = stato_corrente if stato_corrente in ("LONG", "SHORT") else "FLAT"
+                _sync_engine_state_from_mem(stato_motore.motori[nome], dati, stato_motore.motori[nome].current_direction)
+            else:
+                stato_motore.motori[nome].af_level = int(dati.get("af_level", 0) or 0)
+                stato_motore.motori[nome].af_box_low = dati.get("af_box_low")
+                stato_motore.motori[nome].af_box_high = dati.get("af_box_high")
+                stato_motore.motori[nome].af_box_kj_ref = dati.get("af_box_kj_ref")
+                stato_motore.motori[nome].af_flat_candles = int(dati.get("af_flat_candles", 0) or 0)
+                stato_motore.motori[nome].af_probe_active = bool(dati.get("af_probe_active", False))
+                stato_motore.motori[nome].af_entry_stop_price = dati.get("af_entry_stop_price")
         else:
             prev_inc_att = stato_motore.motori[nome].config.get("incrementi_attivi", True)
             stato_motore.motori[nome].config["nome"] = nome
@@ -3092,7 +3130,6 @@ def esegui_ciclo_trend():
             stato_motore.motori[nome].config["max_kj_distance"] = 30.0
             stato_motore.motori[nome].config["auto_restart"] = auto_restart
             stato_motore.motori[nome].config["incrementi_attivi"] = incrementi_attivi
-            stato_motore.motori[nome].config["anti_frullo_attivo"] = anti_frullo_attivo
             stato_motore.motori[nome].config["atr21_pips"] = atr21_val
             stato_motore.motori[nome].config["tp_kj_distance_h1"] = CONFIG_STRUMENTI[nome].get("tp_kj_distance_h1", 100)
             if stato_motore.motori[nome].is_running and bool(prev_inc_att) != incrementi_attivi:
@@ -3102,6 +3139,15 @@ def esegui_ciclo_trend():
                     else "⏸️ Incrementi DISABILITATI da Dashboard: eventuali incrementi in corso restano gestiti fino a chiusura, nessun nuovo incremento verrà aperto."
                 )
                 print_log(nome, stato_msg_inc)
+            eng_cur = stato_motore.motori[nome]
+            if not auto_restart and eng_cur.current_direction == "FLAT":
+                if eng_cur.af_level > 0 or eng_cur.af_probe_active or eng_cur.af_entry_stop_price is not None:
+                    eng_cur.reset_anti_frullo()
+                    aggiorna_memoria(nome, _af_state_dict(eng_cur))
+            if is_attivo and not eng_cur.is_running and auto_restart and not trigger_attivo and eng_cur.current_direction == "FLAT":
+                eng_cur.is_running = True
+                if not eng_cur.candles and candele_locali:
+                    eng_cur.seed_history(_raw_candele_to_objs(candele_locali[-100:]))
         
         engine = stato_motore.motori[nome]
         
@@ -3435,9 +3481,9 @@ def esegui_ciclo_trend():
         if not is_candle_just_closed and not needs_start and not trigger_attivo:
             continue
 
-        # Seed dello storico (tutte le candele chiuse TRANNE l'ultima se è fine candela appena chiusa)
+        # Seed dello storico (ultime 100 candele chiuse TRANNE l'ultima se è fine candela appena chiusa)
         subset = candele_locali[:-1] if (is_candle_just_closed and len(candele_locali) > 1) else candele_locali
-        storic_candles = _raw_candele_to_objs(subset)
+        storic_candles = _raw_candele_to_objs(subset[-100:])
             
         engine.seed_history(storic_candles)
         
@@ -3525,6 +3571,7 @@ def esegui_ciclo_trend():
             if cond_soddisfatta:
                 print_log(nome, f"🎯 TRIGGER {trig_dir} COLPITO LIVE A {check_px:.{dec}f}! Avvio ordine Core a mercato...")
                 pos = engine.start(check_px, trig_dir)
+                engine.reset_anti_frullo()
                 ok, real_lvl, deal_id = invia_ordine_mercato(nome, epic, valuta, trig_dir, size_i, headers, dec, etichetta="[CORE-TRIG]")
                 if ok:
                     pos.entry_price = real_lvl if real_lvl else check_px

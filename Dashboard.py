@@ -3743,7 +3743,7 @@ else:
                         entry = {}
                         mem_fresh[n_strum] = entry
                     entry[m_key] = new_val
-                    if m_key == "anti_frullo_attivo" and not new_val:
+                    if m_key == "auto_restart" and not new_val and entry.get("stato", "FLAT") == "FLAT":
                         entry.update(_AF_RESET_FIELDS)
                     salva_memoria_trend(c_sel, mem_fresh)
 
@@ -3765,9 +3765,8 @@ else:
                         size_val = dati_salvati.get("size", def_size)
                         size_max_val = dati_salvati.get("size_max", def_size_max)
                         scala_val = dati_salvati.get("scala", def_scala)
-                        auto_restart = dati_salvati.get("auto_restart", False)
+                        auto_restart = bool(dati_salvati.get("auto_restart", False))
                         incrementi_attivi = bool(dati_salvati.get("incrementi_attivi", True))
-                        anti_frullo_attivo = bool(dati_salvati.get("anti_frullo_attivo", True))
                         tipo_strategia = dati_salvati.get("tipo_strategia", "TREND")
                         
                         tf_map = {"HOUR": "H1", "HOUR_4": "H4", "DAY": "D1"}
@@ -3810,9 +3809,17 @@ else:
 
                         col_titolo, col_salva = st.columns([4, 1], vertical_alignment="center")
                         with col_titolo:
-                            col_chk1, col_chk2, col_chk3 = st.columns(3)
+                            col_chk1, col_chk2 = st.columns(2)
                             with col_chk1:
-                                auto_restart = st.checkbox("Auto-Restart", value=dati_salvati.get("auto_restart", False), key=f"auto_{conto_selezionato}_{nome}")
+                                auto_restart = st.checkbox(
+                                    "Auto-Restart",
+                                    value=auto_restart,
+                                    key=f"auto_{conto_selezionato}_{nome}",
+                                    on_change=_cb_toggle_flag_trend,
+                                    args=(conto_selezionato, nome, f"auto_{conto_selezionato}_{nome}", "auto_restart", False),
+                                    disabled=(not is_operativo),
+                                    help="Riavvio automatico alla chiusura candela dopo uno stop, con protezione Anti-Frullo integrata (Liv.1 Sonda 25% -> Liv.2 Box Breakout)."
+                                )
                             with col_chk2:
                                 incrementi_attivi = st.checkbox(
                                     "Incrementi",
@@ -3822,16 +3829,6 @@ else:
                                     args=(conto_selezionato, nome),
                                     disabled=(not is_operativo),
                                     help="Se attivo, apre nuovi incrementi secondo Scala e Size Max. Se disattivo, gestisce fino a chiusura solo eventuali incrementi già aperti."
-                                )
-                            with col_chk3:
-                                anti_frullo_attivo = st.checkbox(
-                                    "Anti-Frullo",
-                                    value=anti_frullo_attivo,
-                                    key=f"af_att_{conto_selezionato}_{nome}",
-                                    on_change=_cb_toggle_flag_trend,
-                                    args=(conto_selezionato, nome, f"af_att_{conto_selezionato}_{nome}", "anti_frullo_attivo", True),
-                                    disabled=(not is_operativo),
-                                    help="Con Auto-Restart: Liv.1 Sonda 25% dopo 1° stop in perdita; Liv.2 Box Breakout + Paracadute iniziale dopo 2° stop."
                                 )
                             
                             locked_tp = dati_salvati.get("tp", tp_calc_trend) if stato_attivo else tp_calc_trend
@@ -3862,17 +3859,18 @@ else:
                             af_lvl_ui = int(dati_salvati.get("af_level", 0) or 0)
                             af_prb_ui = bool(dati_salvati.get("af_probe_active", False))
                             af_esl_ui = dati_salvati.get("af_entry_stop_price")
-                            if anti_frullo_attivo and (af_lvl_ui > 0 or af_prb_ui or af_esl_ui is not None):
+                            af_flat_ui = int(dati_salvati.get("af_flat_candles", 0) or 0)
+                            if (auto_restart and af_lvl_ui > 0) or af_prb_ui or af_esl_ui is not None:
                                 af_parts_ui = []
                                 if af_prb_ui:
                                     af_parts_ui.append("🔎 Sonda 25% in attesa conferma")
                                 elif af_lvl_ui == 1:
-                                    af_parts_ui.append("🔎 Liv.1 Sonda 25% pronta")
+                                    af_parts_ui.append(f"🔎 Liv.1 Sonda 25% pronta | ⏱️ {af_flat_ui}/24 candele")
                                 elif af_lvl_ui == 2:
                                     blo = dati_salvati.get("af_box_low")
                                     bhi = dati_salvati.get("af_box_high")
                                     rng_s = f" [{float(blo):.{dec}f} - {float(bhi):.{dec}f}]" if (blo is not None and bhi is not None) else ""
-                                    af_parts_ui.append(f"📦 Liv.2 Box Breakout{rng_s}")
+                                    af_parts_ui.append(f"📦 Liv.2 Box Breakout{rng_s} | ⏱️ {af_flat_ui}/24 candele")
                                 if af_esl_ui is not None:
                                     af_parts_ui.append(f"SL Iniziale: {float(af_esl_ui):.{dec}f}")
                                 st.markdown(f"<div style='font-size: 0.74rem; color: #FBBF24; margin-bottom: 4px;'>🛡️ <b>Anti-Frullo:</b> {' | '.join(af_parts_ui)}</div>", unsafe_allow_html=True)
@@ -3916,18 +3914,20 @@ else:
                                 if not is_operativo:
                                     st.error("🛑 Profilo VIEWER: operatività disabilitata.")
                                     st.rerun()
+                                new_tf_save = st.session_state.get(f"tf_{conto_selezionato}_{nome}", tf_val)
                                 up_save = {
                                     **dati_salvati,
-                                    "timeframe": st.session_state.get(f"tf_{conto_selezionato}_{nome}", tf_val),
+                                    "timeframe": new_tf_save,
                                     "size": st.session_state.get(f"sz_{conto_selezionato}_{nome}", size_val),
                                     "size_max": st.session_state.get(f"szm_{conto_selezionato}_{nome}", size_max_val),
                                     "scala": st.session_state.get(f"sc_{conto_selezionato}_{nome}", scala_val),
-                                    "auto_restart": auto_restart,
+                                    "auto_restart": bool(auto_restart),
                                     "incrementi_attivi": bool(incrementi_attivi),
-                                    "anti_frullo_attivo": bool(anti_frullo_attivo),
                                     "current_kj": current_kj,
                                     "current_tk": current_tk
                                 }
+                                if (not auto_restart and stato_corrente == "FLAT") or (new_tf_save != tf_val):
+                                    up_save.update(_AF_RESET_FIELDS)
                                 if has_trigger_input:
                                     up_save["trigger_start_prezzo"] = trig_px_val
                                 elif not is_trig_attivo:
@@ -4058,9 +4058,8 @@ else:
                                                 "size": st.session_state.get(f"sz_{conto_selezionato}_{nome}", size_val),
                                                 "size_max": st.session_state.get(f"szm_{conto_selezionato}_{nome}", size_max_val),
                                                 "scala": st.session_state.get(f"sc_{conto_selezionato}_{nome}", scala_val),
-                                                "auto_restart": auto_restart,
+                                                "auto_restart": bool(auto_restart),
                                                 "incrementi_attivi": bool(incrementi_attivi),
-                                                "anti_frullo_attivo": bool(anti_frullo_attivo),
                                                 **_AF_RESET_FIELDS,
                                                 "attivo": False, 
                                                 "comando_reset": False,
@@ -4101,9 +4100,8 @@ else:
                                                 "size": st.session_state.get(f"sz_{conto_selezionato}_{nome}", size_val),
                                                 "size_max": st.session_state.get(f"szm_{conto_selezionato}_{nome}", size_max_val),
                                                 "scala": st.session_state.get(f"sc_{conto_selezionato}_{nome}", scala_val),
-                                                "auto_restart": auto_restart,
+                                                "auto_restart": bool(auto_restart),
                                                 "incrementi_attivi": bool(incrementi_attivi),
-                                                "anti_frullo_attivo": bool(anti_frullo_attivo),
                                                 **_AF_RESET_FIELDS,
                                                 "attivo": True, 
                                                 "comando_reset": False,
@@ -4166,9 +4164,8 @@ else:
                                                 "size": st.session_state.get(f"sz_{conto_selezionato}_{nome}", size_val),
                                                 "size_max": st.session_state.get(f"szm_{conto_selezionato}_{nome}", size_max_val),
                                                 "scala": st.session_state.get(f"sc_{conto_selezionato}_{nome}", scala_val),
-                                                "auto_restart": auto_restart,
+                                                "auto_restart": bool(auto_restart),
                                                 "incrementi_attivi": bool(incrementi_attivi),
-                                                "anti_frullo_attivo": bool(anti_frullo_attivo),
                                                 **_AF_RESET_FIELDS,
                                                 "attivo": False, 
                                                 "comando_reset": False,
@@ -4209,9 +4206,8 @@ else:
                                                 "size": st.session_state.get(f"sz_{conto_selezionato}_{nome}", size_val),
                                                 "size_max": st.session_state.get(f"szm_{conto_selezionato}_{nome}", size_max_val),
                                                 "scala": st.session_state.get(f"sc_{conto_selezionato}_{nome}", scala_val),
-                                                "auto_restart": auto_restart,
+                                                "auto_restart": bool(auto_restart),
                                                 "incrementi_attivi": bool(incrementi_attivi),
-                                                "anti_frullo_attivo": bool(anti_frullo_attivo),
                                                 **_AF_RESET_FIELDS,
                                                 "attivo": True, 
                                                 "comando_reset": False,
@@ -4406,7 +4402,8 @@ else:
                                     else:
                                         st.info(f"🚀 AVVIO IN CORSO ({direzione})...")
                                 else:
-                                    st.warning(f"⏳ FLAT | ({tf_display})")
+                                    auto_suffix = " - AUTO" if auto_restart else ""
+                                    st.warning(f"⏳ FLAT | ({tf_display}){auto_suffix}")
                         
 
 
@@ -4615,7 +4612,8 @@ else:
                                 else:
                                     c2.markdown(f"<div style='display: flex; align-items: center; gap: 8px;'><span style='background-color: rgba(13,110,253,0.15); color: #0d6efd; padding: 4px 8px; border-radius: 4px; font-weight: bold; font-size: 0.85rem; white-space: nowrap;'>🚀 AVVIO ({dir_t})</span><span style='color:#bbb; font-size:0.8rem; white-space: nowrap;'>Esecuzione a mercato...</span></div>", unsafe_allow_html=True)
                             else:
-                                c2.markdown(f"<div style='display: flex; align-items: center; gap: 8px;'><span style='background-color: rgba(255,193,7,0.15); color: #ffc107; padding: 4px 8px; border-radius: 4px; font-weight: bold; font-size: 0.85rem; white-space: nowrap;'>⏳ FLAT ({tf_display})</span></div>", unsafe_allow_html=True)
+                                auto_tag_s = " - AUTO" if dati.get("auto_restart", False) else ""
+                                c2.markdown(f"<div style='display: flex; align-items: center; gap: 8px;'><span style='background-color: rgba(255,193,7,0.15); color: #ffc107; padding: 4px 8px; border-radius: 4px; font-weight: bold; font-size: 0.85rem; white-space: nowrap;'>⏳ FLAT ({tf_display}){auto_tag_s}</span></div>", unsafe_allow_html=True)
                         elif is_attivo and tipo_strat == "RANGE":
                             c2.markdown("<span style='background-color: rgba(23, 162, 184, 0.1); color: #17a2b8; padding: 4px 8px; border-radius: 4px; font-weight: bold;'>🛡️ IN RANGE</span>", unsafe_allow_html=True)
                         else:

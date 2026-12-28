@@ -98,11 +98,11 @@ class CoreEngine:
         self.af_flat_candles = 0
         self.af_probe_active = False
         self.af_entry_stop_price = None
-        
-    def reset(self):
-        """Resetta lo stato della macchinetta."""
-        self.is_running = False
-        self.pm = PositionManager() # Reset completo della memoria trade
+
+    def clear_positions_to_flat(self, keep_anti_frullo=True):
+        """Pulisce posizioni e segnali tornando FLAT; preserva il livello/box Anti-Frullo se richiesto."""
+        self.pm = PositionManager()
+        self.current_direction = "FLAT"
         self.retracement_start_price = None
         self.active_signal = None
         self.signal_candles_elapsed = 0
@@ -114,7 +114,17 @@ class CoreEngine:
         self.signal_stop_price_tk = None
         self.core_ref_line = "KJ"
         self.core_ref_value = None
-        self.reset_anti_frullo()
+        self.af_probe_active = False
+        self.af_entry_stop_price = None
+        if keep_anti_frullo:
+            self.is_running = bool(self.config.get("auto_restart", False))
+        else:
+            self.is_running = False
+            self.reset_anti_frullo()
+
+    def reset(self):
+        """Resetta lo stato della macchinetta."""
+        self.clear_positions_to_flat(keep_anti_frullo=False)
         # NOTA: le candele (lo storico) NON vengono resettate perché servono agli indicatori!
 
     def seed_history(self, candles_list):
@@ -564,20 +574,16 @@ class CoreEngine:
                 else:
                     self.retracement_start_price = None
 
-        # --- VALUTAZIONE INGRESSO DA STATO FLAT (AUTO-RESTART + ANTI-FRULLO) ---
+        # --- VALUTAZIONE INGRESSO DA STATO FLAT (AUTO-RESTART + ANTI-FRULLO INTEGRATO) ---
         if self.current_direction == "FLAT":
             if not self.config.get("auto_restart", False):
                 return events
-
-            af_enabled = bool(self.config.get("anti_frullo_attivo", True))
-            if not af_enabled and self.af_level > 0:
-                self.reset_anti_frullo()
 
             pip_val = self.config.get("pip_value") or 0.0001
             sl_core_pips, _, sig_buf_pips = self._get_stop_params_pips()
 
             # Decadimento automatico box obsoleto se KJ o il tempo si allontanano molto dalla zona frullo
-            if af_enabled and self.af_level >= 1:
+            if self.af_level >= 1:
                 self.af_flat_candles += 1
                 max_shift = max(40.0, 2.5 * float(sl_core_pips)) * pip_val
                 if (self.af_box_kj_ref is not None and abs(kj - self.af_box_kj_ref) > max_shift) or self.af_flat_candles > 24:
@@ -589,12 +595,12 @@ class CoreEngine:
 
             def _fire_auto_start(dir_trig, reason_lbl, force_full=False):
                 full_sz = _clean_sz(self.config.get("size_i", 1))
-                if af_enabled and self.af_level == 1 and not force_full:
+                if self.af_level == 1 and not force_full:
                     probe_sz = max(1, int(round(full_sz * 0.25))) if isinstance(full_sz, int) else round(max(0.1, full_sz * 0.25), 2)
                     self.af_probe_active = (probe_sz < full_sz)
                     self.af_entry_stop_price = (exec_price - (sl_core_pips * pip_val)) if dir_trig == "LONG" else (exec_price + (sl_core_pips * pip_val))
                     entry_sz_use = probe_sz
-                elif af_enabled and self.af_level == 2 and force_full:
+                elif self.af_level == 2 and force_full:
                     self.af_probe_active = False
                     self.af_entry_stop_price = (exec_price - (sl_core_pips * pip_val)) if dir_trig == "LONG" else (exec_price + (sl_core_pips * pip_val))
                     entry_sz_use = full_sz
@@ -617,9 +623,9 @@ class CoreEngine:
                 self.signal_candles_elapsed = 0
 
             # Livello 2: Modalita Box Breakout Anti-Frullo (zero ingressi dentro il laterale!)
-            if af_enabled and self.af_level == 2 and self.af_box_low is not None and self.af_box_high is not None:
+            if self.af_level == 2 and self.af_box_low is not None and self.af_box_high is not None:
                 min_brk_body = max(3.0, float(sig_buf_pips) * 0.6) * pip_val
-                brk_max_dist = max(45.0, float(sl_core_pips) * 2.5) * pip_val
+                brk_max_dist = max(55.0, float(sl_core_pips) * 3.0) * pip_val
                 brk_long = (
                     c_close > self.af_box_high
                     and c_close > kj and c_close > tk
@@ -671,7 +677,7 @@ class CoreEngine:
         self.af_probe_active = False
         self.af_entry_stop_price = None
 
-        if not self.config.get("auto_restart", False) or not self.config.get("anti_frullo_attivo", True):
+        if not self.config.get("auto_restart", False):
             self.reset_anti_frullo()
             return
 
