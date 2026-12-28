@@ -1931,7 +1931,7 @@ def processa_eventi_engine(nome, engine, events, epic, valuta, size_i, headers, 
             prev_lvl = int(dati.get("af_level", 0) or 0)
             if prev_lvl >= 1 and af_cur["af_level"] == 0:
                 ora_af = now_it().strftime("%d/%m %H:%M:%S")
-                msg_decad = "📦 Anti-Frullo: Box decaduto (KJ spostata oltre soglia o 24 candele FLAT) -> ritorno a Livello 0 normale."
+                msg_decad = "📦 Anti-Frullo: Box sbloccato (KJ fuori Box, spostata oltre soglia o 24 candele FLAT) -> ritorno a Livello 0 normale."
                 print_log(nome, msg_decad)
                 storico_af = list(dati.get("storico_wip_trend", []))
                 storico_af.append(f"[{ora_af}] {msg_decad}")

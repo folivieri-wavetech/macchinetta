@@ -582,11 +582,15 @@ class CoreEngine:
             pip_val = self.config.get("pip_value") or 0.0001
             sl_core_pips, _, sig_buf_pips = self._get_stop_params_pips()
 
-            # Decadimento automatico box obsoleto se KJ o il tempo si allontanano molto dalla zona frullo
+            # Decadimento automatico box obsoleto se KJ esce dalla Box, si sposta oltre soglia o passano 24 candele FLAT
             if self.af_level >= 1:
                 self.af_flat_candles += 1
                 max_shift = max(40.0, 2.5 * float(sl_core_pips)) * pip_val
-                if (self.af_box_kj_ref is not None and abs(kj - self.af_box_kj_ref) > max_shift) or self.af_flat_candles > 24:
+                kj_out_of_box = (
+                    self.af_level == 2
+                    and ((self.af_box_high is not None and kj > (self.af_box_high + 1e-9)) or (self.af_box_low is not None and kj < (self.af_box_low - 1e-9)))
+                )
+                if kj_out_of_box or (self.af_box_kj_ref is not None and abs(kj - self.af_box_kj_ref) > max_shift) or self.af_flat_candles > 24:
                     self.reset_anti_frullo()
 
             def _clean_sz(v):
