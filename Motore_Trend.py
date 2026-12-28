@@ -2767,6 +2767,7 @@ def esegui_ciclo_trend():
         scala = int(dati.get("scala", def_scala) or def_scala)
         min_body = dati.get("min_body", 10)
         auto_restart = dati.get("auto_restart", True)
+        incrementi_attivi = bool(dati.get("incrementi_attivi", True))
         direzione = dati.get("direzione", "LONG")
         stato_corrente = dati.get("stato", "FLAT") # "FLAT", "LONG", "SHORT"
         valuta = CONFIG_STRUMENTI[nome]["valuta"]
@@ -2917,10 +2918,12 @@ def esegui_ciclo_trend():
                 "max_kj_distance": 30.0,
                 "max_entry_delay": 5,
                 "auto_restart": auto_restart,
+                "incrementi_attivi": incrementi_attivi,
                 "tp_kj_distance_h1": CONFIG_STRUMENTI[nome].get("tp_kj_distance_h1", 100)
             }
             stato_motore.motori[nome] = CoreEngine(cfg)
         else:
+            prev_inc_att = stato_motore.motori[nome].config.get("incrementi_attivi", True)
             stato_motore.motori[nome].config["nome"] = nome
             stato_motore.motori[nome].config["size_i"] = size_i
             stato_motore.motori[nome].config["size_max"] = size_max
@@ -2930,7 +2933,15 @@ def esegui_ciclo_trend():
             stato_motore.motori[nome].config["pip_value"] = CONFIG_STRUMENTI[nome]["moltiplicatore"]
             stato_motore.motori[nome].config["max_kj_distance"] = 30.0
             stato_motore.motori[nome].config["auto_restart"] = auto_restart
+            stato_motore.motori[nome].config["incrementi_attivi"] = incrementi_attivi
             stato_motore.motori[nome].config["tp_kj_distance_h1"] = CONFIG_STRUMENTI[nome].get("tp_kj_distance_h1", 100)
+            if stato_motore.motori[nome].is_running and bool(prev_inc_att) != incrementi_attivi:
+                stato_msg_inc = (
+                    "▶️ Incrementi ABILITATI da Dashboard: nuovi incrementi riattivati sulle prossime candele idonee."
+                    if incrementi_attivi
+                    else "⏸️ Incrementi DISABILITATI da Dashboard: eventuali incrementi in corso restano gestiti fino a chiusura, nessun nuovo incremento verrà aperto."
+                )
+                print_log(nome, stato_msg_inc)
         
         engine = stato_motore.motori[nome]
         

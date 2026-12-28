@@ -281,41 +281,44 @@ class CoreEngine:
                         self.retracement_start_price = None
 
                 # --- INGRESSI INCREMENTO LONG ---
-                tol_pips, max_tk_dist_pips, min_dist_pips, min_body_pips = self._get_tk_increment_filters()
-                tolleranza_tk = tol_pips * pip_val
-                max_dist_tk = max_tk_dist_pips * pip_val
-                min_dist_incr = min_dist_pips * pip_val
-                min_body = min_body_pips * pip_val
+                if self.config.get("incrementi_attivi", True):
+                    tol_pips, max_tk_dist_pips, min_dist_pips, min_body_pips = self._get_tk_increment_filters()
+                    tolleranza_tk = tol_pips * pip_val
+                    max_dist_tk = max_tk_dist_pips * pip_val
+                    min_dist_incr = min_dist_pips * pip_val
+                    min_body = min_body_pips * pip_val
 
-                if closed_candle.open > (tk - tolleranza_tk) and c_close >= (tk - tolleranza_tk - 1e-7) and (c_close - tk) <= (max_dist_tk + 1e-7):
-                    # Candela rossa di almeno min_body pip
-                    if (closed_candle.open - closed_candle.close) >= (min_body - 1e-7):
-                        entry_price = exec_price
-                        troppo_vicino = any(abs(entry_price - inc.entry_price) < (min_dist_incr - 1e-7) for inc in self.pm.increments)
-                        if troppo_vicino:
-                            self.retracement_start_price = None
+                    if closed_candle.open > (tk - tolleranza_tk) and c_close >= (tk - tolleranza_tk - 1e-7) and (c_close - tk) <= (max_dist_tk + 1e-7):
+                        # Candela rossa di almeno min_body pip
+                        if (closed_candle.open - closed_candle.close) >= (min_body - 1e-7):
+                            entry_price = exec_price
+                            troppo_vicino = any(abs(entry_price - inc.entry_price) < (min_dist_incr - 1e-7) for inc in self.pm.increments)
+                            if troppo_vicino:
+                                self.retracement_start_price = None
+                            else:
+                                scala = int(self.config.get("scala", 1) or 1)
+                                while self.pm.total_active_size() + scala > size_max and len(self.pm.increments) > 0:
+                                    best = self.pm.force_close_best_increment(entry_price)
+                                    if best:
+                                        events.append({
+                                            "type": "fifo_close", 
+                                            "pnl": best.pnl, 
+                                            "price": entry_price, 
+                                            "ticket": best.ticket, 
+                                            "size": best.size,
+                                            "direction": "LONG"
+                                        })
+                                    else:
+                                        break
+                                pos = self.pm.open_increment(entry_price, size=scala, direction="LONG")
+                                events.append({"type": "increment_opened", "price": entry_price, "direction": "LONG", "position": pos})
+                                self.retracement_start_price = None
                         else:
-                            scala = int(self.config.get("scala", 1) or 1)
-                            while self.pm.total_active_size() + scala > size_max and len(self.pm.increments) > 0:
-                                best = self.pm.force_close_best_increment(entry_price)
-                                if best:
-                                    events.append({
-                                        "type": "fifo_close", 
-                                        "pnl": best.pnl, 
-                                        "price": entry_price, 
-                                        "ticket": best.ticket, 
-                                        "size": best.size,
-                                        "direction": "LONG"
-                                    })
-                                else:
-                                    break
-                            pos = self.pm.open_increment(entry_price, size=scala, direction="LONG")
-                            events.append({"type": "increment_opened", "price": entry_price, "direction": "LONG", "position": pos})
-                            self.retracement_start_price = None
+                            self.retracement_start_price = None # Ritracciamento interrotto da candela verde
                     else:
-                        self.retracement_start_price = None # Ritracciamento interrotto da candela verde
+                        self.retracement_start_price = None # Fuori dai paletti
                 else:
-                    self.retracement_start_price = None # Fuori dai paletti
+                    self.retracement_start_price = None
 
         elif self.current_direction == "SHORT":
             # --- USCITE E REVERSAL SHORT ---
@@ -395,41 +398,44 @@ class CoreEngine:
                         self.retracement_start_price = None
 
                 # --- INGRESSI INCREMENTO SHORT ---
-                tol_pips, max_tk_dist_pips, min_dist_pips, min_body_pips = self._get_tk_increment_filters()
-                tolleranza_tk = tol_pips * pip_val
-                max_dist_tk = max_tk_dist_pips * pip_val
-                min_dist_incr = min_dist_pips * pip_val
-                min_body = min_body_pips * pip_val
+                if self.config.get("incrementi_attivi", True):
+                    tol_pips, max_tk_dist_pips, min_dist_pips, min_body_pips = self._get_tk_increment_filters()
+                    tolleranza_tk = tol_pips * pip_val
+                    max_dist_tk = max_tk_dist_pips * pip_val
+                    min_dist_incr = min_dist_pips * pip_val
+                    min_body = min_body_pips * pip_val
 
-                if closed_candle.open < (tk + tolleranza_tk) and c_close <= (tk + tolleranza_tk + 1e-7) and (tk - c_close) <= (max_dist_tk + 1e-7):
-                    # Candela verde di almeno min_body pip
-                    if (closed_candle.close - closed_candle.open) >= (min_body - 1e-7):
-                        entry_price = exec_price
-                        troppo_vicino = any(abs(entry_price - inc.entry_price) < (min_dist_incr - 1e-7) for inc in self.pm.increments)
-                        if troppo_vicino:
-                            self.retracement_start_price = None
+                    if closed_candle.open < (tk + tolleranza_tk) and c_close <= (tk + tolleranza_tk + 1e-7) and (tk - c_close) <= (max_dist_tk + 1e-7):
+                        # Candela verde di almeno min_body pip
+                        if (closed_candle.close - closed_candle.open) >= (min_body - 1e-7):
+                            entry_price = exec_price
+                            troppo_vicino = any(abs(entry_price - inc.entry_price) < (min_dist_incr - 1e-7) for inc in self.pm.increments)
+                            if troppo_vicino:
+                                self.retracement_start_price = None
+                            else:
+                                scala = int(self.config.get("scala", 1) or 1)
+                                while self.pm.total_active_size() + scala > size_max and len(self.pm.increments) > 0:
+                                    best = self.pm.force_close_best_increment(entry_price)
+                                    if best:
+                                        events.append({
+                                            "type": "fifo_close", 
+                                            "pnl": best.pnl, 
+                                            "price": entry_price, 
+                                            "ticket": best.ticket, 
+                                            "size": best.size,
+                                            "direction": "SHORT"
+                                        })
+                                    else:
+                                        break
+                                pos = self.pm.open_increment(entry_price, size=scala, direction="SHORT")
+                                events.append({"type": "increment_opened", "price": entry_price, "direction": "SHORT", "position": pos})
+                                self.retracement_start_price = None
                         else:
-                            scala = int(self.config.get("scala", 1) or 1)
-                            while self.pm.total_active_size() + scala > size_max and len(self.pm.increments) > 0:
-                                best = self.pm.force_close_best_increment(entry_price)
-                                if best:
-                                    events.append({
-                                        "type": "fifo_close", 
-                                        "pnl": best.pnl, 
-                                        "price": entry_price, 
-                                        "ticket": best.ticket, 
-                                        "size": best.size,
-                                        "direction": "SHORT"
-                                    })
-                                else:
-                                    break
-                            pos = self.pm.open_increment(entry_price, size=scala, direction="SHORT")
-                            events.append({"type": "increment_opened", "price": entry_price, "direction": "SHORT", "position": pos})
-                            self.retracement_start_price = None
+                            self.retracement_start_price = None # Ritracciamento interrotto da candela rossa
                     else:
-                        self.retracement_start_price = None # Ritracciamento interrotto da candela rossa
+                        self.retracement_start_price = None # Fuori dai paletti
                 else:
-                    self.retracement_start_price = None # Fuori dai paletti
+                    self.retracement_start_price = None
 
         # --- VALUTAZIONE INGRESSO DA STATO FLAT (AUTO-RESTART) ---
         if self.current_direction == "FLAT":

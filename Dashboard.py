@@ -1353,7 +1353,8 @@ def dialog_sync_start_trend(conto_partenza, nome_strumento):
     st.markdown("---")
     col_info_t, col_info_r = st.columns(2)
     with col_info_t:
-        st.markdown(f"**🎯 Parametri Trend ({conto_t}):**\n- TF: **{tf_options[tf_scelto]}**\n- Entry Size: **{sz_t}** | Max Size: **{szm_t}**\n- Scala: **{sc_t}**")
+        inc_t_lbl = "ATTIVI" if mem_t.get("incrementi_attivi", True) else "DISATTIVI"
+        st.markdown(f"**🎯 Parametri Trend ({conto_t}):**\n- TF: **{tf_options[tf_scelto]}**\n- Entry Size: **{sz_t}** | Max Size: **{szm_t}**\n- Scala: **{sc_t}** | Incrementi: **{inc_t_lbl}**")
     with col_info_r:
         st.markdown(f"**🛡️ Parametri Range ({conto_r}):**\n- Direzione: **{dir_range}**\n- TP: **{tp_r}** | OPP: **{opp_r}**\n- DTS: **{dts_r}** | Size: **{sz_r}**")
         
@@ -3675,6 +3676,16 @@ else:
                 def _cb_annulla_trigger(c_sel, n_strum):
                     st.session_state[f"trig_px_{c_sel}_{n_strum}"] = ""
 
+                def _cb_toggle_incrementi_trend(c_sel, n_strum):
+                    new_val = bool(st.session_state.get(f"inc_att_{c_sel}_{n_strum}", True))
+                    mem_fresh = carica_memoria_trend(c_sel)
+                    entry = mem_fresh.get(n_strum)
+                    if not isinstance(entry, dict):
+                        entry = {}
+                        mem_fresh[n_strum] = entry
+                    entry["incrementi_attivi"] = new_val
+                    salva_memoria_trend(c_sel, mem_fresh)
+
                 def crea_riquadro_trend(nome, def_body=10, def_size=None, def_size_max=None, def_scala=None):
                     with st.container(border=True):
                         if def_size is None: def_size = 4
@@ -3691,6 +3702,7 @@ else:
                         size_max_val = dati_salvati.get("size_max", def_size_max)
                         scala_val = dati_salvati.get("scala", def_scala)
                         auto_restart = dati_salvati.get("auto_restart", False)
+                        incrementi_attivi = bool(dati_salvati.get("incrementi_attivi", True))
                         tipo_strategia = dati_salvati.get("tipo_strategia", "TREND")
                         
                         tf_map = {"HOUR": "H1", "HOUR_4": "H4", "DAY": "D1"}
@@ -3727,7 +3739,19 @@ else:
 
                         col_titolo, col_salva = st.columns([4, 1], vertical_alignment="center")
                         with col_titolo:
-                            auto_restart = st.checkbox("Auto-Restart", value=dati_salvati.get("auto_restart", False), key=f"auto_{conto_selezionato}_{nome}")
+                            col_chk1, col_chk2 = st.columns(2)
+                            with col_chk1:
+                                auto_restart = st.checkbox("Auto-Restart", value=dati_salvati.get("auto_restart", False), key=f"auto_{conto_selezionato}_{nome}")
+                            with col_chk2:
+                                incrementi_attivi = st.checkbox(
+                                    "Incrementi",
+                                    value=incrementi_attivi,
+                                    key=f"inc_att_{conto_selezionato}_{nome}",
+                                    on_change=_cb_toggle_incrementi_trend,
+                                    args=(conto_selezionato, nome),
+                                    disabled=(not is_operativo),
+                                    help="Se attivo, apre nuovi incrementi secondo Scala e Size Max. Se disattivo, gestisce fino a chiusura solo eventuali incrementi già aperti."
+                                )
                             
                             locked_tp = dati_salvati.get("tp", tp_calc_trend) if stato_attivo else tp_calc_trend
                             is_trig_attivo = dati_salvati.get("trigger_start_attivo", False)
@@ -3801,6 +3825,7 @@ else:
                                     "size_max": st.session_state.get(f"szm_{conto_selezionato}_{nome}", size_max_val),
                                     "scala": st.session_state.get(f"sc_{conto_selezionato}_{nome}", scala_val),
                                     "auto_restart": auto_restart,
+                                    "incrementi_attivi": bool(incrementi_attivi),
                                     "current_kj": current_kj,
                                     "current_tk": current_tk
                                 }
@@ -3817,6 +3842,8 @@ else:
                             st.number_input("Size Max", value=int(size_max_val), min_value=1, step=1, format="%d", key=f"szm_{conto_selezionato}_{nome}", disabled=(not is_operativo))
                         with c_r4_sub:
                             st.number_input("Scala", value=int(scala_val), min_value=1, step=1, format="%d", key=f"sc_{conto_selezionato}_{nome}", help="Size di ciascun incremento", disabled=(not is_operativo))
+                        if not incrementi_attivi:
+                            st.caption("⏸️ Nuovi incrementi disattivati (eventuali incrementi già aperti restano gestiti fino a chiusura).")
                         
                         err_key = f"err_trend_{conto_selezionato}_{nome}"
                         if err_key in st.session_state and st.session_state[err_key]:
@@ -3933,6 +3960,7 @@ else:
                                                 "size_max": st.session_state.get(f"szm_{conto_selezionato}_{nome}", size_max_val),
                                                 "scala": st.session_state.get(f"sc_{conto_selezionato}_{nome}", scala_val),
                                                 "auto_restart": auto_restart,
+                                                "incrementi_attivi": bool(incrementi_attivi),
                                                 "attivo": False, 
                                                 "comando_reset": False,
                                                 "direzione": "LONG", 
@@ -3973,6 +4001,7 @@ else:
                                                 "size_max": st.session_state.get(f"szm_{conto_selezionato}_{nome}", size_max_val),
                                                 "scala": st.session_state.get(f"sc_{conto_selezionato}_{nome}", scala_val),
                                                 "auto_restart": auto_restart,
+                                                "incrementi_attivi": bool(incrementi_attivi),
                                                 "attivo": True, 
                                                 "comando_reset": False,
                                                 "direzione": "LONG", 
@@ -4035,6 +4064,7 @@ else:
                                                 "size_max": st.session_state.get(f"szm_{conto_selezionato}_{nome}", size_max_val),
                                                 "scala": st.session_state.get(f"sc_{conto_selezionato}_{nome}", scala_val),
                                                 "auto_restart": auto_restart,
+                                                "incrementi_attivi": bool(incrementi_attivi),
                                                 "attivo": False, 
                                                 "comando_reset": False,
                                                 "direzione": "SHORT", 
@@ -4075,6 +4105,7 @@ else:
                                                 "size_max": st.session_state.get(f"szm_{conto_selezionato}_{nome}", size_max_val),
                                                 "scala": st.session_state.get(f"sc_{conto_selezionato}_{nome}", scala_val),
                                                 "auto_restart": auto_restart,
+                                                "incrementi_attivi": bool(incrementi_attivi),
                                                 "attivo": True, 
                                                 "comando_reset": False,
                                                 "direzione": "SHORT", 
@@ -4453,7 +4484,11 @@ else:
                                                         pass
                                                 break
                                 str_core = f"Core: {core_sz_val:g}@{core_entry:.{dec}f}{ora_core_str}"
-                                str_incr = f" | Incr: {incr_count} @ {incr_avg:.{dec}f}" if incr_count > 0 else " | Incr: 0"
+                                inc_att_synth = dati.get("incrementi_attivi", True)
+                                if incr_count > 0:
+                                    str_incr = f" | Incr: {incr_count} @ {incr_avg:.{dec}f}" + ("" if inc_att_synth else " (Nuovi OFF)")
+                                else:
+                                    str_incr = " | Incr: 0" if inc_att_synth else " | Incr: OFF"
                                 c2.markdown(
                                     f"<div style='font-size: 0.72rem; color: #ccc; margin-top: 0px; margin-bottom: 3px; line-height: 1.15; white-space: nowrap;'>"
                                     f"<span style='color: #eee; font-weight: 600;'>{str_core}</span><span style='color: #aaa;'>{str_incr}</span>"
