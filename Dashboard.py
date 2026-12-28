@@ -5462,6 +5462,50 @@ else:
                 sub_om_pf, sub_om_ins, sub_om_mod, sub_om_del = st.tabs(["💼 Pfoglio", "➕ Inserimento", "✏️ Modifica", "🗑️ Cancella"])
 
                 with sub_om_pf:
+                    col_kpi_live = "#00E676" if tot_pnl_live_ombra > 0 else ("#FA8072" if tot_pnl_live_ombra < 0 else "#9CA3AF")
+                    col_kpi_cumulato = "#00E676" if tot_pnl_cumulato > 0 else ("#FA8072" if tot_pnl_cumulato < 0 else "#9CA3AF")
+
+                    k1, k2, k3, k4 = st.columns(4)
+                    with k1:
+                        st.markdown(
+                            f"<div style='text-align:center;'>"
+                            f"<div style='font-size:0.74rem; color:#9CA3AF; margin-bottom:2px;'>👤 Campagne Ombra Attive</div>"
+                            f"<div style='font-size:1.15rem; font-weight:600; color:#fff;'>{len(attive)}</div>"
+                            f"</div>",
+                            unsafe_allow_html=True,
+                        )
+                        with st.popover("🗑️ Azzera Database", use_container_width=True):
+                            st.markdown("<div style='font-size:0.82rem; margin-bottom:8px;'>⚠️ Vuoi azzerare <b>tutto</b> il database Ombra (campagne attive, incrementi e storico)?</div>", unsafe_allow_html=True)
+                            if st.button("Conferma Reset Totale", key=f"btn_reset_all_ombra_{conto_selezionato}", type="primary", use_container_width=True, disabled=(not is_operativo)):
+                                azzera_database_ombra(conto_selezionato)
+                                st.rerun()
+                    with k2:
+                        st.markdown(
+                            f"<div style='text-align:center;'>"
+                            f"<div style='font-size:0.74rem; color:#9CA3AF; margin-bottom:2px;'>🏦 Margine Ombra Utilizzato</div>"
+                            f"<div style='font-size:1.15rem; font-weight:600; color:#FFD700;'>{formatta_eur(tot_margine_ombra)} €</div>"
+                            f"</div>",
+                            unsafe_allow_html=True,
+                        )
+                    with k3:
+                        st.markdown(
+                            f"<div style='text-align:center;'>"
+                            f"<div style='font-size:0.74rem; color:#9CA3AF; margin-bottom:2px;'>💹 P/L Ombra Live</div>"
+                            f"<div style='font-size:1.15rem; font-weight:600; color:{col_kpi_live};'>{'+' if tot_pnl_live_ombra > 0 else ''}{formatta_eur(tot_pnl_live_ombra)} €</div>"
+                            f"</div>",
+                            unsafe_allow_html=True,
+                        )
+                    with k4:
+                        st.markdown(
+                            f"<div style='text-align:center;'>"
+                            f"<div style='font-size:0.74rem; color:#9CA3AF; margin-bottom:2px;'>📜 P/L Cumulato</div>"
+                            f"<div style='font-size:1.15rem; font-weight:600; color:{col_kpi_cumulato};'>{'+' if tot_pnl_cumulato > 0 else ''}{formatta_eur(tot_pnl_cumulato)} €</div>"
+                            f"</div>",
+                            unsafe_allow_html=True,
+                        )
+
+                    st.markdown("<hr style='margin-top:6px; margin-bottom:10px; border-top:1px solid rgba(255,255,255,0.12);'>", unsafe_allow_html=True)
+
                     # Tabella riassuntiva compatta per righe e colonne delle Campagne Ombra Attive
                     if not attive:
                         st.info("Nessuna operazione Ombra attiva al momento su questo conto Demo.")
@@ -5660,53 +5704,8 @@ else:
 
 
                 with sub_om_ins:
-
-                    col_kpi_live = "#00E676" if tot_pnl_live_ombra > 0 else ("#FA8072" if tot_pnl_live_ombra < 0 else "#9CA3AF")
-                    col_kpi_cumulato = "#00E676" if tot_pnl_cumulato > 0 else ("#FA8072" if tot_pnl_cumulato < 0 else "#9CA3AF")
-
-                    k1, k2, k3, k4 = st.columns(4)
-                    with k1:
-                        st.markdown(
-                            f"<div style='text-align:center;'>"
-                            f"<div style='font-size:0.85rem; color:#9CA3AF; margin-bottom:4px;'>👤 Campagne Ombra Attive</div>"
-                            f"<div style='font-size:1.75rem; font-weight:600; color:#fff;'>{len(attive)}</div>"
-                            f"</div>",
-                            unsafe_allow_html=True,
-                        )
-                        with st.popover("🗑️ Azzera Database", use_container_width=True):
-                            st.markdown("<div style='font-size:0.85rem; margin-bottom:8px;'>⚠️ Vuoi azzerare <b>tutto</b> il database Ombra (campagne attive, incrementi e storico)?</div>", unsafe_allow_html=True)
-                            if st.button("Conferma Reset Totale", key=f"btn_reset_all_ombra_{conto_selezionato}", type="primary", use_container_width=True):
-                                azzera_database_ombra(conto_selezionato)
-                                st.rerun()
-                    with k2:
-                        st.markdown(
-                            f"<div>"
-                            f"<div style='font-size:0.85rem; color:#9CA3AF; margin-bottom:4px;'>🏦 Margine Ombra Utilizzato</div>"
-                            f"<div style='font-size:1.75rem; font-weight:600; color:#FFD700;'>{formatta_eur(tot_margine_ombra)} €</div>"
-                            f"</div>",
-                            unsafe_allow_html=True,
-                        )
-                    with k3:
-                        st.markdown(
-                            f"<div>"
-                            f"<div style='font-size:0.85rem; color:#9CA3AF; margin-bottom:4px;'>💹 P/L Ombra Live</div>"
-                            f"<div style='font-size:1.75rem; font-weight:600; color:{col_kpi_live};'>{'+' if tot_pnl_live_ombra > 0 else ''}{formatta_eur(tot_pnl_live_ombra)} €</div>"
-                            f"</div>",
-                            unsafe_allow_html=True,
-                        )
-                    with k4:
-                        st.markdown(
-                            f"<div>"
-                            f"<div style='font-size:0.85rem; color:#9CA3AF; margin-bottom:4px;'>📜 P/L Cumulato</div>"
-                            f"<div style='font-size:1.75rem; font-weight:600; color:{col_kpi_cumulato};'>{'+' if tot_pnl_cumulato > 0 else ''}{formatta_eur(tot_pnl_cumulato)} €</div>"
-                            f"</div>",
-                            unsafe_allow_html=True,
-                        )
-
-                    st.markdown("---")
-
                     # Modulo inserimento nuova operazione Core Ombra
-                    with st.expander("➕ Inserisci Nuova Posizione Core Ombra", expanded=(len(attive) == 0)):
+                    with st.expander("➕ Inserisci Nuova Posizione Core Ombra", expanded=True):
                         strumenti_disp = list(CONFIG_STRUMENTI.keys())
                         tf_mappa = {"H1": "HOUR", "H4": "HOUR_4", "Daily": "DAY"}
 
