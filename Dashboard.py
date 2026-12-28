@@ -181,12 +181,13 @@ def formatta_ultimo_evento_sintesi(msg, dati=None, nome=None):
 
     return msg
 
-def formatta_mercato_con_bandiere(nome, color="#FFD700"):
-    if len(nome) == 7 and nome[3] == '/':
-        nome_clean = nome.replace("/", "")
-        return f"<div style='display: flex; flex-direction: column; align-items: center; line-height: 1.1; margin-left: 10px;'><u style='color: {color}; font-size: 1.15em; font-weight: bold;'>{nome_clean}</u></div>"
-    
-    return f"<div style='display: flex; flex-direction: column; align-items: center; line-height: 1.1; margin-left: 10px;'><u style='color: {color}; font-size: 1.15em; font-weight: bold;'>{nome}</u></div>"
+def formatta_mercato_con_bandiere(nome, color="#FFD700", sub_label_html=""):
+    nome_clean = nome.replace("/", "") if (len(nome) == 7 and nome[3] == '/') else nome
+    return (
+        f"<div style='display: flex; flex-direction: column; align-items: center; line-height: 1.1; margin-left: 10px;'>"
+        f"<u style='color: {color}; font-size: 1.15em; font-weight: bold;'>{nome_clean}</u>"
+        f"{sub_label_html}</div>"
+    )
 
 def formatta_titolo_con_bandiere_orizzontale(nome, badge, extra_bandiere=""):
     flags = {
@@ -3218,7 +3219,7 @@ else:
             
             # Intestazioni centrate e bianche
             th_tipo_pos = "<th style='text-align: center; color: white;'><u>TIPO</u></th>" if mostra_tipo else ""
-            html_pos = f"<h4 style='margin-top: 20px; text-align: center;'><u>Posizioni Aperte</u></h4>\n<div class='table-responsive'>\n<table class='ig-table'>\n<thead><tr><th style='text-align: left; color: #888; padding-left: 15px;'><u>MERCATO</u></th><th style='text-align: center; color: white;'><u>SIZE</u></th><th style='text-align: center; color: white;'><u>APERTURA</u></th><th style='text-align: center; color: white;'><u>ULTIMO</u></th><th style='text-align: center; color: white;'><u>STOP</u></th><th style='text-align: center; color: white;'><u>LIMITE</u></th>{th_tipo_pos}<th style='text-align: center; color: white;'><u>P/L (EUR)</u></th></tr></thead>\n<tbody>\n"
+            html_pos = f"<h4 style='margin-top: 20px; text-align: center;'><u>Posizioni Aperte</u></h4>\n<div class='table-responsive'>\n<table class='ig-table'>\n<thead><tr><th style='text-align: left; color: #888; padding-left: 15px;'><u>STRUMENTO</u></th><th style='text-align: center; color: white;'><u>SIZE</u></th><th style='text-align: center; color: white;'><u>APERTURA</u></th><th style='text-align: center; color: white;'><u>ULTIMO</u></th><th style='text-align: center; color: white;'><u>STOP</u></th><th style='text-align: center; color: white;'><u>LIMITE</u></th>{th_tipo_pos}<th style='text-align: center; color: white;'><u>P/L (EUR)</u></th></tr></thead>\n<tbody>\n"
             
             totale_pnl_portafoglio = 0.0
             
@@ -3416,7 +3417,16 @@ else:
 
                 if is_first_of_instrument:
                     r_span = pos_row_counts.get(nome, 1)
-                    td_mercato = f"<td rowspan='{r_span}' class='col-mercato' style='vertical-align: middle; border-right: 1px solid rgba(255,255,255,0.05);'><div style='display: flex; align-items: center;'><span class='ig-dot'></span>{formatta_mercato_con_bandiere(nome, color=trend_color)}</div></td>"
+                    is_trend_group = is_trend or any(k_n == nome and k_s == "TREND" for (k_n, _, k_s) in gruppi_pos.keys())
+                    sub_lbl_pos = ""
+                    if is_trend_group:
+                        is_ar_pos = bool(memoria_trend_attuale.get(nome, {}).get("auto_restart", False))
+                        sub_lbl_pos = (
+                            "<span style='font-size: 0.72rem; font-weight: 600; color: #00E676; margin-top: 3px; white-space: nowrap;'>Auto-Restart</span>"
+                            if is_ar_pos
+                            else "<span style='font-size: 0.72rem; font-weight: 600; color: #9CA3AF; margin-top: 3px; white-space: nowrap;'>Manuale</span>"
+                        )
+                    td_mercato = f"<td rowspan='{r_span}' class='col-mercato' style='vertical-align: middle; border-right: 1px solid rgba(255,255,255,0.05);'><div style='display: flex; align-items: center;'><span class='ig-dot'></span>{formatta_mercato_con_bandiere(nome, color=trend_color, sub_label_html=sub_lbl_pos)}</div></td>"
                 else:
                     td_mercato = ""
 
@@ -3614,7 +3624,7 @@ else:
             
             # --- ELABORAZIONE ORDINI PENDENTI ---
             th_tipo_ord = "<th style='text-align: center; color: white;'><u>TIPO</u></th>" if mostra_tipo else ""
-            html_ord = f"<h4 style='margin-top: 40px; text-align: center;'><u>Ordini di Apertura</u></h4>\n<div class='table-responsive'>\n<table class='ig-table'>\n<thead><tr><th style='text-align: left; color: #888; padding-left: 15px;'><u>MERCATO</u></th><th style='text-align: center; color: white;'><u>SIZE</u></th><th style='text-align: center; color: white;'><u>LIVELLO</u></th><th style='text-align: center; color: white;'><u>STOP</u></th><th style='text-align: center; color: white;'><u>LIMITE</u></th>{th_tipo_ord}</tr></thead>\n<tbody>\n"
+            html_ord = f"<h4 style='margin-top: 40px; text-align: center;'><u>Ordini di Apertura</u></h4>\n<div class='table-responsive'>\n<table class='ig-table'>\n<thead><tr><th style='text-align: left; color: #888; padding-left: 15px;'><u>STRUMENTO</u></th><th style='text-align: center; color: white;'><u>SIZE</u></th><th style='text-align: center; color: white;'><u>LIVELLO</u></th><th style='text-align: center; color: white;'><u>STOP</u></th><th style='text-align: center; color: white;'><u>LIMITE</u></th>{th_tipo_ord}</tr></thead>\n<tbody>\n"
             
             # Ordino i pendenti per nome e poi per size
             ord_data_sorted = sorted(ord_data, key=lambda x: (
