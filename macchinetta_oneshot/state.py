@@ -4,7 +4,7 @@ import os
 import time
 import uuid
 
-from .config import get_default_oneshot_config, merge_oneshot_config
+from .config import LEGACY_EUR_TO_USD_EPICS, get_default_oneshot_config, merge_oneshot_config
 
 FILE_ONESHOT_STATE = "oneshot_state.json"
 FILE_ONESHOT_JOURNAL = "oneshot_journal.jsonl"
@@ -114,6 +114,29 @@ def carica_oneshot_state(conto: str = None) -> dict:
                     merged[dict_k].update(raw[dict_k])
                 else:
                     merged[dict_k] = raw[dict_k]
+        if raw_ver < 8:
+            for d_name in ("ranges", "last_processed_ts", "quotes", "positions"):
+                src = merged.get(d_name)
+                if isinstance(src, dict):
+                    for old_ep, new_ep in LEGACY_EUR_TO_USD_EPICS.items():
+                        if old_ep in src:
+                            val = src.pop(old_ep)
+                            if isinstance(val, dict) and val.get("epic") == old_ep:
+                                val["epic"] = new_ep
+                            src.setdefault(new_ep, val)
+            wo_src = merged.get("working_orders")
+            if isinstance(wo_src, dict):
+                for wo_k in list(wo_src.keys()):
+                    wo_val = wo_src.get(wo_k)
+                    if not isinstance(wo_val, dict):
+                        continue
+                    old_ep = wo_val.get("epic")
+                    if old_ep in LEGACY_EUR_TO_USD_EPICS:
+                        new_ep = LEGACY_EUR_TO_USD_EPICS[old_ep]
+                        wo_src.pop(wo_k, None)
+                        wo_val["epic"] = new_ep
+                        new_k = wo_k.replace(old_ep, new_ep, 1)
+                        wo_src.setdefault(new_k, wo_val)
         if isinstance(raw.get("closed"), list):
             merged["closed"] = raw["closed"]
         return merged
@@ -138,7 +161,7 @@ def azzera_oneshot_state(conto: str, preserva_storico: bool = True) -> dict:
     """Resetta posizioni/working order/finestre di OneShot preservando config ed eventualmente lo storico."""
     old = carica_oneshot_state(conto)
     cfg = copy.deepcopy(old.get("config") or get_default_oneshot_config())
-    cap = float(cfg.get("capital_eur", 35000.0) or 35000.0)
+    cap = float(cfg.get("capital_eur", 15000.0) or 15000.0)
     new_st = crea_stato_iniziale_oneshot(cfg)
     new_st["capital_eur"] = cap
     new_st["peak_equity_eur"] = cap

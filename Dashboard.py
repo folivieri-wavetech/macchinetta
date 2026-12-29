@@ -645,7 +645,7 @@ def riavvia_deployment_motore(nome_conto):
         return False, f"Errore durante la richiesta al cluster: {e}"
 
 def chiudi_posizioni_trend_su_ig(conto, nome_strumento):
-    """Chiude immediatamente a mercato tutte le posizioni reali su IG aperte per lo strumento dato."""
+    """Chiude immediatamente a mercato le posizioni reali su IG appartenenti ESCLUSIVAMENTE a Trend."""
     h = get_ig_headers(conto)
     if not h:
         return False, "Headers IG non disponibili", []
@@ -672,90 +672,107 @@ def chiudi_posizioni_trend_su_ig(conto, nome_strumento):
         h_del["VERSION"] = "1"
         h_del["_method"] = "DELETE"
         
-        clean_nome = nome_strumento.upper().replace("/", "").replace(" ", "")
-        for p in pos_list:
+        dati_inst_trend = carica_memoria_trend(conto).get(nome_strumento, {})
+        try:
+            from oneshot_deals_manager import get_tutti_deal_oneshot_account
+            oneshot_deals = get_tutti_deal_oneshot_account(conto)
+        except Exception:
+            oneshot_deals = set()
+        from trend_deals_manager import filtra_posizioni_trend_ig, rimuovi_deal_trend
+        pos_filtrate = filtra_posizioni_trend_ig(
+            pos_list,
+            conto,
+            nome_strumento,
+            epic=epic,
+            dati_strumento=dati_inst_trend,
+            excluded_deals=oneshot_deals,
+        )
+
+        for p in pos_filtrate:
             m = p.get("market", {})
             pos = p.get("position", {})
             p_epic = m.get("epic", "")
-            p_name = m.get("instrumentName", "")
-            clean_pname = p_name.upper().replace("/", "").replace(" ", "")
+            deal_id = pos.get("dealId")
+            direction = pos.get("direction")
+            size = pos.get("size")
+            m_status = m.get("marketStatus", "TRADEABLE")
             
-            # Match per epic o per nome strumento
-            if (epic and p_epic == epic) or (clean_nome in clean_pname) or (clean_pname in clean_nome):
-                deal_id = pos.get("dealId")
-                direction = pos.get("direction")
-                size = pos.get("size")
-                m_status = m.get("marketStatus", "TRADEABLE")
-                
-                if m_status != "TRADEABLE":
-                    errori.append(f"{m_status}")
-                    rimaste.append(pos)
-                    continue
-                
-                if deal_id and direction and size:
-                    dir_chiusura = "SELL" if direction in ("BUY", "LONG") else "BUY"
-                    body = {
-                        "dealId": deal_id,
-                        "direction": dir_chiusura,
-                        "size": str(int(size)) if float(size).is_integer() else str(size),
-                        "orderType": "MARKET"
-                    }
-                    r_c = ig_api_request("POST", f"{base_url}/positions/otc", headers=h_del, payload=body, timeout=10)
-                    accettato = False
-                    if r_c and r_c.status_code == 200:
-                        ref = r_c.json().get("dealReference")
-                        if ref:
-                            for _ in range(4):
-                                time.sleep(1.0)
-                                try:
-                                    r_conf = ig_api_request("GET", f"{base_url}/confirms/{ref}", headers={"X-IG-API-KEY": h.get("X-IG-API-KEY"), "CST": h.get("CST"), "X-SECURITY-TOKEN": h.get("X-SECURITY-TOKEN"), "VERSION": "1"}, timeout=5)
-                                    if r_conf and r_conf.status_code == 200:
-                                        c_data = r_conf.json()
-                                        if c_data.get("dealStatus") == "ACCEPTED":
-                                            accettato = True
-                                            break
-                                        elif c_data.get("dealStatus") == "REJECTED":
-                                            errori.append(c_data.get("reason", "REJECTED"))
-                                            break
-                                except Exception:
-                                    pass
-                        if accettato:
-                            chiusi += 1
-                            c_lvl = c_data.get("level")
-                            c_prof = c_data.get("profit")
-                            op_lvl = pos.get("level") or pos.get("openLevel")
-                            pnl_calc = 0.0
-                            if c_prof is not None:
-                                pnl_calc = float(c_prof)
-                            elif c_lvl and op_lvl:
-                                try:
-                                    c_cfg = CONFIG_STRUMENTI.get(nome_strumento, {})
-                                    c_mult = float(c_cfg.get("moltiplicatore", 1))
-                                    c_vp = float(c_cfg.get("valore_punto", 1))
-                                    c_val = c_cfg.get("valuta", "USD")
-                                    c_r = get_eur_rate(c_val) if "get_eur_rate" in globals() else 1.0
-                                    pts = (float(c_lvl) - float(op_lvl))/c_mult if direction in ("BUY", "LONG") else (float(op_lvl) - float(c_lvl))/c_mult
-                                    pnl_calc = pts * float(size) * c_vp * c_r
-                                except Exception:
-                                    pass
-                            chiusi_dettagli.append({
-                                "deal_id": deal_id,
-                                "direction": direction,
-                                "size": float(size),
-                                "open_level": float(op_lvl or 0.0),
-                                "close_level": float(c_lvl or 0.0),
-                                "pnl_eur": round(pnl_calc, 2)
-                            })
-                        else:
-                            rimaste.append(pos)
+            if m_status != "TRADEABLE":
+                errori.append(f"{m_status}")
+                rimaste.append(pos)
+                continue
+            
+            if deal_id and direction and size:
+                dir_chiusura = "SELL" if direction in ("BUY", "LONG") else "BUY"
+                body = {
+                    "dealId": deal_id,
+                    "direction": dir_chiusura,
+                    "size": str(int(size)) if float(size).is_integer() else str(size),
+                    "orderType": "MARKET"
+                }
+                r_c = ig_api_request("POST", f"{base_url}/positions/otc", headers=h_del, payload=body, timeout=10)
+                accettato = False
+                c_data = {}
+                if r_c and r_c.status_code == 200:
+                    ref = r_c.json().get("dealReference")
+                    if ref:
+                        for _ in range(4):
+                            time.sleep(1.0)
+                            try:
+                                r_conf = ig_api_request("GET", f"{base_url}/confirms/{ref}", headers={"X-IG-API-KEY": h.get("X-IG-API-KEY"), "CST": h.get("CST"), "X-SECURITY-TOKEN": h.get("X-SECURITY-TOKEN"), "VERSION": "1"}, timeout=5)
+                                if r_conf and r_conf.status_code == 200:
+                                    c_data = r_conf.json()
+                                    if c_data.get("dealStatus") == "ACCEPTED":
+                                        accettato = True
+                                        break
+                                    elif c_data.get("dealStatus") == "REJECTED":
+                                        errori.append(c_data.get("reason", "REJECTED"))
+                                        break
+                            except Exception:
+                                pass
+                    if accettato:
+                        chiusi += 1
+                        try:
+                            rimuovi_deal_trend(conto, p_epic or epic, deal_id, label=f"Dashboard STOP {nome_strumento}")
+                        except Exception:
+                            pass
+                        c_lvl = c_data.get("level")
+                        c_prof = c_data.get("profit")
+                        op_lvl = pos.get("level") or pos.get("openLevel")
+                        pnl_calc = 0.0
+                        if c_prof is not None:
+                            pnl_calc = float(c_prof)
+                        elif c_lvl and op_lvl:
+                            try:
+                                c_cfg = CONFIG_STRUMENTI.get(nome_strumento, {})
+                                c_mult = float(c_cfg.get("moltiplicatore", 1))
+                                c_vp = float(c_cfg.get("valore_punto", 1))
+                                c_val = c_cfg.get("valuta", "USD")
+                                c_r = get_eur_rate(c_val) if "get_eur_rate" in globals() else 1.0
+                                pts = (float(c_lvl) - float(op_lvl))/c_mult if direction in ("BUY", "LONG") else (float(op_lvl) - float(c_lvl))/c_mult
+                                pnl_calc = pts * float(size) * c_vp * c_r
+                            except Exception:
+                                pass
+                        chiusi_dettagli.append({
+                            "deal_id": deal_id,
+                            "direction": direction,
+                            "size": float(size),
+                            "open_level": float(op_lvl or 0.0),
+                            "close_level": float(c_lvl or 0.0),
+                            "pnl_eur": round(pnl_calc, 2)
+                        })
                     else:
-                        errori.append(f"HTTP {r_c.status_code}")
                         rimaste.append(pos)
-                    time.sleep(0.5)
+                else:
+                    errori.append(f"HTTP {r_c.status_code if r_c else 'Timeout'}")
+                    rimaste.append(pos)
+                time.sleep(0.5)
                     
         if rimaste or errori:
             err_str = ", ".join(set(errori)) if errori else "Posizioni non chiuse"
             return False, err_str, rimaste
+        if chiusi == 0:
+            return True, "0 posizioni Trend aperte da chiudere su IG", []
         return True, f"{chiusi} posizioni chiuse", chiusi_dettagli
     except Exception as e:
         return False, str(e), []

@@ -19,6 +19,7 @@ if ROOT_DIR not in sys.path:
 from ig_request_manager import ig_api_request
 from macchinetta_oneshot import (
     HOUR_MS,
+    LEGACY_EUR_TO_USD_EPICS,
     IgLightstreamerTLCP,
     OneShotEngine,
     append_oneshot_journal,
@@ -152,7 +153,13 @@ class OneShotRunner:
         try:
             with open(p, "r", encoding="utf-8") as f:
                 raw = json.load(f)
-            return raw if isinstance(raw, dict) else {}
+            if not isinstance(raw, dict):
+                return {}
+            for old_ep in LEGACY_EUR_TO_USD_EPICS:
+                if old_ep in raw:
+                    raw.pop(old_ep, None)
+                    self._tracker_dirty = True
+            return raw
         except Exception:
             return {}
 
@@ -664,8 +671,11 @@ class OneShotRunner:
         self.state.setdefault("counters", {})["cycles"] = int(self.state["counters"].get("cycles", 0) or 0) + 1
         shared_prezzi, shared_bid_ask, ext_epics = self._read_stato_sistema()
 
-        # Alimenta quote condivise da stato_sistema.json a zero API (senza sovrascrivere tick LS più freschi)
+        # Alimenta quote condivise da stato_sistema.json a zero API (solo se lo strumento usa lo stesso EPIC di Trend/Range)
+        usd_override_epics = set(LEGACY_EUR_TO_USD_EPICS.values())
         for ep, mkt in market_map.items():
+            if ep in usd_override_epics:
+                continue
             ba = shared_bid_ask.get(mkt["name"])
             if isinstance(ba, dict) and ba.get("bid") and ba.get("ask"):
                 existing_q = self._latest_quotes.get(ep)
@@ -690,9 +700,10 @@ class OneShotRunner:
                 q = self._latest_quotes.get(ep)
                 if not q or (now_ms - int(q.get("ts", 0))) > 18_000:
                     missing.append(ep)
-            # Includi eventuali coppie conversione CHF/USD se non presenti
+            # Includi eventuali coppie conversione EUR/USD e EUR/CHF se mancanti o stantie
             for conv_ep in (FX_CONVERSION_EPICS["EUR/USD"], FX_CONVERSION_EPICS["EUR/CHF"]):
-                if conv_ep not in self._latest_quotes:
+                cq = self._latest_quotes.get(conv_ep)
+                if not cq or (now_ms - int(cq.get("ts", 0))) > 60_000:
                     missing.append(conv_ep)
             if missing:
                 self._poll_fallback_markets(sorted(set(missing)), now_ms)

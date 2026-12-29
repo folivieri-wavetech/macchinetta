@@ -97,8 +97,43 @@ def _carica_candele_per_backtest(conto: str, market: dict) -> tuple[list[dict], 
     return [], "Nessuna candela locale"
 
 
+def _fx_rates_from_local(quotes_state: dict, prezzi_live: dict) -> dict[str, float]:
+    """Calcola tassi live verso EUR dalle quote salvate o da stato_sistema.json."""
+    rates: dict[str, float] = {"EUR": 1.0}
+
+    def _mid(ep: str, fallback_name: str = None) -> float | None:
+        q = (quotes_state or {}).get(ep)
+        if isinstance(q, dict) and q.get("bid") and (q.get("ask") or q.get("offer")):
+            ask_v = q.get("ask") if q.get("ask") is not None else q.get("offer")
+            return (float(q["bid"]) + float(ask_v)) / 2.0
+        if fallback_name and isinstance((prezzi_live or {}).get(fallback_name), (int, float)):
+            v = float(prezzi_live[fallback_name])
+            if v > 0:
+                return v
+        return None
+
+    eur_usd = _mid("CS.D.EURUSD.CEBM.IP", "EUR/USD")
+    eur_jpy = _mid("CS.D.EURJPY.MINI.IP", "EUR/JPY")
+    eur_chf = _mid("CS.D.EURCHF.MINI.IP")
+    eur_gbp = _mid("CS.D.EURGBP.MINI.IP", "EUR/GBP")
+    usd_chf = (prezzi_live or {}).get("USD/CHF")
+
+    if eur_usd and eur_usd > 0:
+        rates["USD"] = 1.0 / eur_usd
+    if eur_chf and eur_chf > 0:
+        rates["CHF"] = 1.0 / eur_chf
+    elif eur_usd and isinstance(usd_chf, (int, float)) and float(usd_chf) > 0:
+        rates["CHF"] = 1.0 / (eur_usd * float(usd_chf))
+    if eur_jpy and eur_jpy > 0:
+        rates["JPY"] = 1.0 / eur_jpy
+    if eur_gbp and eur_gbp > 0:
+        rates["GBP"] = 1.0 / eur_gbp
+    return rates
+
+
 def _calcola_pnl_aperto_oneshot(positions: dict, markets_by_epic: dict, quotes_state: dict, prezzi_live: dict) -> float:
     tot = 0.0
+    fx_rates = _fx_rates_from_local(quotes_state, prezzi_live)
     for ep, pos in (positions or {}).items():
         mkt = markets_by_epic.get(ep)
         if not mkt:
@@ -113,7 +148,8 @@ def _calcola_pnl_aperto_oneshot(positions: dict, markets_by_epic: dict, quotes_s
             continue
         dir_sgn = 1 if pos.get("direction") == "LONG" else -1
         diff = (float(ref_px) - float(pos["entry_fill"])) * dir_sgn
-        tot += diff * float(pos["size"]) * eur_per_price_unit(mkt)
+        ccy = str(mkt.get("currency") or "EUR").upper()
+        tot += diff * float(pos["size"]) * eur_per_price_unit(mkt, fx_to_eur_override=fx_rates.get(ccy))
     return round(tot, 2)
 
 
@@ -239,7 +275,7 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                     st_lbl = f"IN POS ({positions[ep]['direction']})"
                 rows_mkt.append({
                     "Strumento": m["name"],
-                    "EPIC IG": ep,
+                    "EPIC IG": f"{ep} ({m.get('currency', 'EUR')})",
                     "Sessione (Roma)": f"{m['range_start_hour_rome']:02d}:00 - {m['eod_hour_rome']:02d}:00",
                     "Min / Max Size": "{} / {}".format(
                         m.get("min_size", 1.0),
@@ -326,7 +362,7 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                 with mc1:
                     en_m = st.checkbox(f"{m['name']} ({m.get('asset_class', 'INDEX')})", value=bool(m.get("enabled", False)), key=f"os_m_en_{conto_selezionato}_{idx_m}", disabled=(not is_operativo))
                 with mc2:
-                    st.caption(f"`{m['epic']}` · {m.get('margin_pct', 5.0)}%")
+                    st.caption(f"`{m['epic']}` · {m.get('currency', 'EUR')} · {m.get('margin_pct', 5.0)}%")
                 with mc3:
                     sh_m = st.number_input("Start h", min_value=0, max_value=22, value=int(m.get("range_start_hour_rome", 9)), step=1, key=f"os_m_sh_{conto_selezionato}_{idx_m}", disabled=(not is_operativo))
                 with mc4:
@@ -347,7 +383,7 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                 updated_markets.append(m_new)
 
             if st.button("💾 Salva Parametri e Strumenti OneShot", key=f"os_save_cfg_{conto_selezionato}", type="primary", disabled=(not is_operativo)):
-                cfg["schema_version"] = 7
+                cfg["schema_version"] = 8
                 cfg["capital_eur"] = float(new_cap)
                 cfg["risk_per_trade_pct"] = float(new_risk)
                 cfg["max_total_margin_pct"] = float(new_max_mtot)

@@ -3,6 +3,11 @@ import copy
 # Parametri congelati t=0 derivati da ORB B1 e certificati su FIORDOK_DEMO IG Italia.
 # Modificabili liberamente in locale/Dashboard senza alcuna dipendenza esterna.
 
+LEGACY_EUR_TO_USD_EPICS = {
+    "CS.D.CFEGOLD.CBE.IP": "CS.D.CFEGOLD.CEB.IP",
+    "IX.D.SPTRD.IBE.IP": "IX.D.SPTRD.IEB.IP",
+}
+
 DEFAULT_ONESHOT_MARKETS = [
     {
         "epic": "IX.D.DAX.IFMM.IP",
@@ -105,18 +110,18 @@ DEFAULT_ONESHOT_MARKETS = [
         "enabled": False,
     },
     {
-        "epic": "IX.D.SPTRD.IBE.IP",
+        "epic": "IX.D.SPTRD.IEB.IP",
         "name": "US 500 Cash",
         "asset_class": "INDEX",
-        "currency": "EUR",
-        "fx_to_eur": 1.0,
+        "currency": "USD",
+        "fx_to_eur": 0.94,
         "contract_size": 1.0,
         "pip_value": 1.0,
         "decimali": 2,
         "min_size": 5.0,
         "max_size": 0.0,
         "size_step": 0.1,
-        "min_stop_dist": 1.0,
+        "min_stop_dist": 2.0,
         "min_step_dist": 1.0,
         "margin_pct": 5.0,
         "cost_pct": 0.0135,
@@ -125,11 +130,11 @@ DEFAULT_ONESHOT_MARKETS = [
         "enabled": True,
     },
     {
-        "epic": "CS.D.CFEGOLD.CBE.IP",
+        "epic": "CS.D.CFEGOLD.CEB.IP",
         "name": "Spot Gold",
         "asset_class": "COMMODITY",
-        "currency": "EUR",
-        "fx_to_eur": 1.0,
+        "currency": "USD",
+        "fx_to_eur": 0.94,
         "contract_size": 1.0,
         "pip_value": 1.0,
         "decimali": 2,
@@ -231,7 +236,7 @@ DEFAULT_ONESHOT_FX_CATALOG = [
 ]
 
 DEFAULT_ONESHOT_CONFIG = {
-    "schema_version": 7,
+    "schema_version": 8,
     "enabled": False,                # Motore spento fino ad attivazione esplicita da Dashboard
     "execution_mode": "OMBRA_SIM",   # OMBRA_SIM (zero ordini IG) | DEMO_IG (futuro, post-test)
     "capital_eur": 15000.0,
@@ -292,14 +297,14 @@ def merge_oneshot_config(custom_cfg: dict = None) -> dict:
         cfg["max_total_margin_pct"] = 70.0
         epics_cur = {m.get("epic") for m in cfg.get("markets", []) if isinstance(m, dict)}
         mkts = list(cfg.get("markets", []))
-        for tpl_ep in ("IX.D.SPTRD.IBE.IP", "CS.D.CFEGOLD.CBE.IP"):
+        for tpl_ep in ("IX.D.SPTRD.IEB.IP", "CS.D.CFEGOLD.CEB.IP"):
             tpl = next((m for m in DEFAULT_ONESHOT_MARKETS if m["epic"] == tpl_ep), None)
             if tpl and tpl_ep not in epics_cur:
                 fx_idx = next((i for i, m in enumerate(mkts) if m.get("asset_class") == "FX"), len(mkts))
                 mkts.insert(fx_idx, copy.deepcopy(tpl))
                 epics_cur.add(tpl_ep)
-        active_3 = {"IX.D.DAX.IFMM.IP", "IX.D.SPTRD.IBE.IP", "CS.D.CFEGOLD.CBE.IP"}
-        min_5_epics = {"IX.D.SPTRD.IBE.IP", "CS.D.CFEGOLD.CBE.IP"}
+        active_3 = {"IX.D.DAX.IFMM.IP", "IX.D.SPTRD.IEB.IP", "CS.D.CFEGOLD.CEB.IP"}
+        min_5_epics = {"IX.D.SPTRD.IEB.IP", "CS.D.CFEGOLD.CEB.IP"}
         for m in mkts:
             if not isinstance(m, dict):
                 continue
@@ -309,7 +314,32 @@ def merge_oneshot_config(custom_cfg: dict = None) -> dict:
             m["max_size"] = 0.0
         cfg["markets"] = mkts
 
-    cfg["schema_version"] = 7
+    if raw_ver < 8:
+        migrated_v8 = []
+        seen_epics = set()
+        for m in cfg.get("markets", []):
+            if not isinstance(m, dict):
+                continue
+            m_copy = copy.deepcopy(m)
+            ep = str(m_copy.get("epic", "")).strip()
+            nm = str(m_copy.get("name", "")).strip()
+            if ep == "IX.D.SPTRD.IBE.IP" or nm == "US 500 Cash":
+                m_copy["epic"] = "IX.D.SPTRD.IEB.IP"
+                m_copy["currency"] = "USD"
+                m_copy["fx_to_eur"] = 0.94
+                m_copy["min_stop_dist"] = max(2.0, float(m_copy.get("min_stop_dist", 2.0) or 2.0))
+            elif ep == "CS.D.CFEGOLD.CBE.IP" or nm == "Spot Gold":
+                m_copy["epic"] = "CS.D.CFEGOLD.CEB.IP"
+                m_copy["currency"] = "USD"
+                m_copy["fx_to_eur"] = 0.94
+            ep_final = str(m_copy.get("epic", "")).strip()
+            if ep_final in seen_epics:
+                continue
+            seen_epics.add(ep_final)
+            migrated_v8.append(m_copy)
+        cfg["markets"] = migrated_v8
+
+    cfg["schema_version"] = 8
     return cfg
 
 

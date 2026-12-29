@@ -153,3 +153,54 @@ def sincronizza_deal_trend_con_ig(account_dir: str = None, deal_ids_live_ig: set
         return salva_deal_trend(account_dir, data)
     return False
 
+
+def raccogli_deal_trend_strumento(account_dir: str = None, epic: str = None, dati_strumento: dict = None) -> set:
+    """Restituisce l'insieme dei dealId noti di Trend dal registro persistente e dalla memoria locale."""
+    deals = set(get_tutti_deal_trend_account(account_dir))
+    if epic:
+        for d in carica_deal_trend(account_dir).get(str(epic).strip(), []) or []:
+            if d:
+                deals.add(str(d).strip())
+    if isinstance(dati_strumento, dict):
+        for p in (dati_strumento.get("posizioni_core") or []) + (dati_strumento.get("posizioni_incr") or []):
+            t = p.get("ticket") if isinstance(p, dict) else None
+            if t:
+                deals.add(str(t).strip())
+    return deals
+
+
+def filtra_posizioni_trend_ig(
+    pos_list: list,
+    account_dir: str,
+    nome_strumento: str,
+    epic: str = None,
+    dati_strumento: dict = None,
+    excluded_deals: set = None,
+) -> list:
+    """Filtra posizioni IG chiudibili da Trend usando match esatto su epic, esclusione esterni e whitelist dealId."""
+    trend_deals = raccogli_deal_trend_strumento(account_dir, epic=epic, dati_strumento=dati_strumento)
+    if not trend_deals:
+        return []
+    excl = {str(d).strip() for d in (excluded_deals or set()) if d}
+    clean_nome = str(nome_strumento or "").upper().replace("/", "").replace(" ", "")
+    epic_s = str(epic).strip() if epic else ""
+    matched = []
+    for p in pos_list or []:
+        if not isinstance(p, dict):
+            continue
+        m = p.get("market", {}) or {}
+        pos = p.get("position", {}) or {}
+        p_epic = str(m.get("epic", "")).strip()
+        p_name = str(m.get("instrumentName", ""))
+        clean_pname = p_name.upper().replace("/", "").replace(" ", "")
+        deal_id = str(pos.get("dealId", "")).strip()
+        if not deal_id or deal_id in excl or deal_id not in trend_deals:
+            continue
+        if epic_s:
+            if p_epic != epic_s:
+                continue
+        elif clean_nome and clean_pname != clean_nome:
+            continue
+        matched.append(p)
+    return matched
+

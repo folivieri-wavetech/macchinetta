@@ -1,0 +1,111 @@
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT_DIR not in sys.path:
+    sys.path.insert(0, ROOT_DIR)
+
+from Motore_OneShot import OneShotRunner
+from macchinetta_oneshot import (
+    OneShotEngine,
+    carica_oneshot_state,
+    get_default_oneshot_config,
+    merge_oneshot_config,
+    validate_working_order_constraints,
+)
+
+
+class TestOneShotUsdMigration(unittest.TestCase):
+    def test_defaults_use_usd_epics_for_gold_and_us500(self):
+        cfg = get_default_oneshot_config()
+        self.assertEqual(cfg["schema_version"], 8)
+        by_name = {m["name"]: m for m in cfg["markets"]}
+
+        self.assertEqual(by_name["DAX 40"]["epic"], "IX.D.DAX.IFMM.IP")
+        self.assertEqual(by_name["DAX 40"]["currency"], "EUR")
+
+        self.assertEqual(by_name["Spot Gold"]["epic"], "CS.D.CFEGOLD.CEB.IP")
+        self.assertEqual(by_name["Spot Gold"]["currency"], "USD")
+        self.assertEqual(by_name["Spot Gold"]["min_size"], 5.0)
+        self.assertEqual(by_name["Spot Gold"]["min_stop_dist"], 1.0)
+
+        self.assertEqual(by_name["US 500 Cash"]["epic"], "IX.D.SPTRD.IEB.IP")
+        self.assertEqual(by_name["US 500 Cash"]["currency"], "USD")
+        self.assertEqual(by_name["US 500 Cash"]["min_size"], 5.0)
+        self.assertEqual(by_name["US 500 Cash"]["min_stop_dist"], 2.0)
+
+    def test_v7_state_migrates_preserving_capital_closed_and_enabled(self):
+        tmp = tempfile.mkdtemp()
+        v7_state = {
+            "mode": "OMBRA_SIM",
+            "capital_eur": 15000.0,
+            "realised_pnl_eur": 119.87,
+            "peak_equity_eur": 15250.0,
+            "closed": [{"epic": "CS.D.CFEGOLD.CBE.IP", "pnl_eur": 119.87}],
+            "ranges": {"IX.D.SPTRD.IBE.IP": {"low": 7380.0, "high": 7390.0}},
+            "config": {
+                "schema_version": 7,
+                "enabled": True,
+                "capital_eur": 15000.0,
+                "risk_per_trade_pct": 0.75,
+                "markets": [
+                    {"epic": "IX.D.DAX.IFMM.IP", "name": "DAX 40", "currency": "EUR", "enabled": True, "min_size": 1.0},
+                    {"epic": "IX.D.SPTRD.IBE.IP", "name": "US 500 Cash", "currency": "EUR", "fx_to_eur": 1.0, "enabled": True, "min_size": 5.0, "min_stop_dist": 1.0},
+                    {"epic": "CS.D.CFEGOLD.CBE.IP", "name": "Spot Gold", "currency": "EUR", "fx_to_eur": 1.0, "enabled": True, "min_size": 5.0, "min_stop_dist": 1.0},
+                ],
+            },
+        }
+        with open(os.path.join(tmp, "oneshot_state.json"), "w", encoding="utf-8") as f:
+            json.dump(v7_state, f)
+
+        loaded = carica_oneshot_state(tmp)
+        self.assertEqual(loaded["config"]["schema_version"], 8)
+        self.assertTrue(loaded["config"]["enabled"])
+        self.assertEqual(loaded["capital_eur"], 15000.0)
+        self.assertEqual(loaded["realised_pnl_eur"], 119.87)
+        self.assertEqual(len(loaded["closed"]), 1)
+        self.assertIn("IX.D.SPTRD.IEB.IP", loaded["ranges"])
+        self.assertNotIn("IX.D.SPTRD.IBE.IP", loaded["ranges"])
+
+        by_name = {m["name"]: m for m in loaded["config"]["markets"]}
+        self.assertEqual(by_name["US 500 Cash"]["epic"], "IX.D.SPTRD.IEB.IP")
+        self.assertEqual(by_name["US 500 Cash"]["currency"], "USD")
+        self.assertEqual(by_name["US 500 Cash"]["min_stop_dist"], 2.0)
+        self.assertEqual(by_name["Spot Gold"]["epic"], "CS.D.CFEGOLD.CEB.IP")
+        self.assertEqual(by_name["Spot Gold"]["currency"], "USD")
+
+    def test_us500_min_stop_2_0_enforced_and_runner_skips_eur_shared_quotes(self):
+        cfg = get_default_oneshot_config()
+        us500 = next(m for m in cfg["markets"] if m["name"] == "US 500 Cash")
+        ok, reason = validate_working_order_constraints("LONG", 7390.0, 7388.5, 7393.0, us500, offer_live=7385.0)
+        self.assertFalse(ok)
+        self.assertIn("2", reason)
+
+        tmp = tempfile.mkdtemp()
+        cfg["enabled"] = True
+        with open(os.path.join(tmp, "oneshot_state.json"), "w", encoding="utf-8") as f:
+            json.dump({"mode": "OMBRA_SIM", "config": cfg}, f)
+        with open(os.path.join(tmp, "stato_sistema.json"), "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "prezzi_live": {"Spot Gold": 3541.7, "US 500 Cash": 7388.7},
+                    "prezzi_bid_ask": {
+                        "Spot Gold": {"bid": 3541.71, "ask": 3543.17, "status": "TRADEABLE"},
+                        "US 500 Cash": {"bid": 7388.74, "ask": 7390.24, "status": "TRADEABLE"},
+                    },
+                    "posizioni_totali": [],
+                },
+                f,
+            )
+
+        runner = OneShotRunner(conto_dir=tmp, enable_network=False)
+        runner.step_cycle(now_ms=1798580000000)
+        self.assertNotIn("CS.D.CFEGOLD.CEB.IP", runner._latest_quotes)
+        self.assertNotIn("IX.D.SPTRD.IEB.IP", runner._latest_quotes)
+
+
+if __name__ == "__main__":
+    unittest.main()
