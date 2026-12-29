@@ -99,6 +99,47 @@ class CoreEngine:
         self.af_probe_active = False
         self.af_entry_stop_price = None
 
+    def _is_af_entry_stop_valid(self, stop_price, direction, kj=None, ref_core=None):
+        """Verifica Opzione 1: lo stop iniziale AF non deve stare dal lato favorevole rispetto a KJ/ref_core."""
+        if stop_price is None or not direction:
+            return False
+        dir_u = str(direction).upper()
+        sp = float(stop_price)
+        if kj is None:
+            kj = self.current_kj
+        if ref_core is None:
+            _, ref_core = self._get_core_reference()
+        if dir_u == "LONG":
+            return not any(r is not None and sp > (float(r) + 1e-9) for r in (kj, ref_core))
+        if dir_u == "SHORT":
+            return not any(r is not None and sp < (float(r) - 1e-9) for r in (kj, ref_core))
+        return False
+
+    def compute_af_entry_stop_price(self, entry_price, direction, sl_core_pips=None, pip_val=None, kj=None, ref_core=None):
+        """
+        Opzione 1 Anti-Frullo: imposta lo stop iniziale AF (entry -/+ sl_core) solo se non cade
+        dal lato favorevole della KJ/linea guida (LONG: <= KJ, SHORT: >= KJ).
+        Altrimenti restituisce None e resta attivo esclusivamente il paracadute classico KJ.
+        """
+        if entry_price is None or not direction:
+            return None
+        if pip_val is None:
+            pip_val = self.config.get("pip_value") or 0.0001
+        if sl_core_pips is None:
+            sl_core_pips, _, _ = self._get_stop_params_pips()
+        if kj is None:
+            kj = self.current_kj
+        if ref_core is None:
+            _, ref_core = self._get_core_reference()
+        dir_u = str(direction).upper()
+        if dir_u == "LONG":
+            cand = float(entry_price) - (float(sl_core_pips) * float(pip_val))
+        elif dir_u == "SHORT":
+            cand = float(entry_price) + (float(sl_core_pips) * float(pip_val))
+        else:
+            return None
+        return cand if self._is_af_entry_stop_valid(cand, dir_u, kj=kj, ref_core=ref_core) else None
+
     def clear_positions_to_flat(self, keep_anti_frullo=True):
         """Pulisce posizioni e segnali tornando FLAT; preserva il livello/box Anti-Frullo se richiesto."""
         self.pm = PositionManager()
@@ -375,6 +416,9 @@ class CoreEngine:
                         })
                 elif self.af_level > 0:
                     self.reset_anti_frullo()
+            elif self.af_entry_stop_price is not None and not self._is_af_entry_stop_valid(self.af_entry_stop_price, self.current_direction, kj=kj, ref_core=ref_core):
+                self.af_entry_stop_price = None
+                events.append({"type": "af_entry_stop_cleared", "direction": self.current_direction, "price": exec_price})
         
         # ==========================================
         # LOGICA BI-DIREZIONALE (STOP & REVERSE)
@@ -646,11 +690,11 @@ class CoreEngine:
                 if self.af_level == 1 and not force_full:
                     probe_sz = max(1, int(round(full_sz * 0.25))) if isinstance(full_sz, int) else round(max(0.1, full_sz * 0.25), 2)
                     self.af_probe_active = (probe_sz < full_sz)
-                    self.af_entry_stop_price = (exec_price - (sl_core_pips * pip_val)) if dir_trig == "LONG" else (exec_price + (sl_core_pips * pip_val))
+                    self.af_entry_stop_price = self.compute_af_entry_stop_price(exec_price, dir_trig, sl_core_pips=sl_core_pips, pip_val=pip_val, kj=kj, ref_core=ref_core)
                     entry_sz_use = probe_sz
                 elif self.af_level == 2 and force_full:
                     self.af_probe_active = False
-                    self.af_entry_stop_price = (exec_price - (sl_core_pips * pip_val)) if dir_trig == "LONG" else (exec_price + (sl_core_pips * pip_val))
+                    self.af_entry_stop_price = self.compute_af_entry_stop_price(exec_price, dir_trig, sl_core_pips=sl_core_pips, pip_val=pip_val, kj=kj, ref_core=ref_core)
                     entry_sz_use = full_sz
                 else:
                     self.af_probe_active = False
@@ -813,12 +857,15 @@ class CoreEngine:
         sl_core_pips, sl_incr_pips, sig_buf_pips = self._get_stop_params_pips()
 
         if self.current_direction == "LONG":
-            # 0. Paracadute Iniziale Anti-Frullo dall'ingresso (se attivo finche' non conferma)
-            if self.af_entry_stop_price is not None and current_price <= (self.af_entry_stop_price + 1e-7):
-                return self._close_core_on_stop(
-                    events, current_price, ref_core, kj, pip_val, sl_core_pips,
-                    "live_stop_entry_af", {"paracadute_pips": sl_core_pips}
-                )
+            # 0. Paracadute Iniziale Anti-Frullo dall'ingresso (valido solo se <= KJ/ref_core)
+            if self.af_entry_stop_price is not None:
+                if not self._is_af_entry_stop_valid(self.af_entry_stop_price, "LONG", kj=kj, ref_core=ref_core):
+                    self.af_entry_stop_price = None
+                elif current_price <= (self.af_entry_stop_price + 1e-7):
+                    return self._close_core_on_stop(
+                        events, current_price, ref_core, kj, pip_val, sl_core_pips,
+                        "live_stop_entry_af", {"paracadute_pips": sl_core_pips}
+                    )
 
             # 1. Stop Loss Core Intracandela (Paracadute): ref_core - sl_core_pips
             sl_core_base = ref_core - (sl_core_pips * pip_val)
@@ -923,12 +970,15 @@ class CoreEngine:
                     self.retracement_start_price = None
 
         elif self.current_direction == "SHORT":
-            # 0. Paracadute Iniziale Anti-Frullo dall'ingresso (se attivo finche' non conferma)
-            if self.af_entry_stop_price is not None and current_price >= (self.af_entry_stop_price - 1e-7):
-                return self._close_core_on_stop(
-                    events, current_price, ref_core, kj, pip_val, sl_core_pips,
-                    "live_stop_entry_af", {"paracadute_pips": sl_core_pips}
-                )
+            # 0. Paracadute Iniziale Anti-Frullo dall'ingresso (valido solo se >= KJ/ref_core)
+            if self.af_entry_stop_price is not None:
+                if not self._is_af_entry_stop_valid(self.af_entry_stop_price, "SHORT", kj=kj, ref_core=ref_core):
+                    self.af_entry_stop_price = None
+                elif current_price >= (self.af_entry_stop_price - 1e-7):
+                    return self._close_core_on_stop(
+                        events, current_price, ref_core, kj, pip_val, sl_core_pips,
+                        "live_stop_entry_af", {"paracadute_pips": sl_core_pips}
+                    )
 
             # 1. Stop Loss Core Intracandela (Paracadute): ref_core + sl_core_pips
             sl_core_base = ref_core + (sl_core_pips * pip_val)

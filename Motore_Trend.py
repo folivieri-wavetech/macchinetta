@@ -1918,7 +1918,9 @@ def _sync_engine_state_from_mem(engine, dati, stato_default="FLAT"):
     engine.af_box_kj_ref = dati.get("af_box_kj_ref")
     engine.af_flat_candles = int(dati.get("af_flat_candles", 0) or 0)
     engine.af_probe_active = bool(dati.get("af_probe_active", False))
-    engine.af_entry_stop_price = dati.get("af_entry_stop_price")
+    raw_af_sl = dati.get("af_entry_stop_price")
+    dir_sync = engine.current_direction if getattr(engine, "current_direction", "FLAT") in ("LONG", "SHORT") else stato_corrente
+    engine.af_entry_stop_price = raw_af_sl if engine._is_af_entry_stop_valid(raw_af_sl, dir_sync) else None
 
 
 def processa_eventi_engine(nome, engine, events, epic, valuta, size_i, headers, dec, auto_restart, dati):
@@ -1983,10 +1985,8 @@ def processa_eventi_engine(nome, engine, events, epic, valuta, size_i, headers, 
                 if engine.pm.core_position:
                     engine.pm.core_position.entry_price = entry_px
                     engine.pm.core_position.ticket = deal_id
-                if ev.get("entry_stop_price") is not None:
-                    pip_v_e = CONFIG_STRUMENTI.get(nome, {}).get("moltiplicatore", 0.0001)
-                    par_p_e, _ = calcola_parametri_stop_tf(dati.get("timeframe", "HOUR"), engine.config.get("atr21_pips"))
-                    engine.af_entry_stop_price = (entry_px - (par_p_e * pip_v_e)) if dir_auto == "LONG" else (entry_px + (par_p_e * pip_v_e))
+                if ev.get("entry_stop_price") is not None or ev.get("is_probe") or ev.get("reason") == "anti_frullo_box_breakout":
+                    engine.af_entry_stop_price = engine.compute_af_entry_stop_price(entry_px, dir_auto)
                 af_tag = ""
                 if ev.get("is_probe"):
                     af_tag = f" [Sonda {size_auto:g}c]"
@@ -3117,7 +3117,9 @@ def esegui_ciclo_trend():
                 stato_motore.motori[nome].af_box_kj_ref = dati.get("af_box_kj_ref")
                 stato_motore.motori[nome].af_flat_candles = int(dati.get("af_flat_candles", 0) or 0)
                 stato_motore.motori[nome].af_probe_active = bool(dati.get("af_probe_active", False))
-                stato_motore.motori[nome].af_entry_stop_price = dati.get("af_entry_stop_price")
+                raw_af_sl_init = dati.get("af_entry_stop_price")
+                dir_sync_init = stato_corrente if stato_corrente in ("LONG", "SHORT") else "FLAT"
+                stato_motore.motori[nome].af_entry_stop_price = raw_af_sl_init if stato_motore.motori[nome]._is_af_entry_stop_valid(raw_af_sl_init, dir_sync_init) else None
         else:
             prev_inc_att = stato_motore.motori[nome].config.get("incrementi_attivi", True)
             stato_motore.motori[nome].config["nome"] = nome
@@ -3157,6 +3159,10 @@ def esegui_ciclo_trend():
                 engine.is_running = True
                 engine.current_direction = stato_corrente
                 _sync_engine_state_from_mem(engine, dati, stato_corrente)
+
+        if dati.get("af_entry_stop_price") is not None and engine.af_entry_stop_price is None:
+            aggiorna_memoria(nome, {"af_entry_stop_price": None})
+            dati["af_entry_stop_price"] = None
 
         # -------------------------------------------------------------
         # RICONCILIAZIONE AUTOMATICA BIDIREZIONALE CON POSIZIONI REALI SU IG
@@ -3444,6 +3450,9 @@ def esegui_ciclo_trend():
                 live_events = engine.check_live_stops(live_px)
                 if live_events:
                     processa_eventi_engine(nome, engine, live_events, epic, valuta, size_i, headers, dec, auto_restart, dati)
+                elif dati.get("af_entry_stop_price") is not None and engine.af_entry_stop_price is None:
+                    aggiorna_memoria(nome, {"af_entry_stop_price": None})
+                    dati["af_entry_stop_price"] = None
 
         # -------------------------------------------------------------
         # FASE 2: TIMING FINE CANDELA (Accumulo candele da tick streaming IG)

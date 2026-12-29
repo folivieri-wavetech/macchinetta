@@ -2809,22 +2809,13 @@ else:
             st.session_state.pop("nascondi_fiordok_reale", None)
             st.rerun()
             
-        # --- AGGIUNTA MARGINE E DRAWDOWN IN SIDEBAR (LIVE) ---
+        # --- AGGIUNTA CAPITALE TOTALE IN SIDEBAR (LIVE) ---
         @st.fragment(run_every=15)
         def renderizza_sidebar_stats():
             stato_side = leggi_stato_sistema(conto_selezionato)
             prefs_side = carica_preferenze(conto_selezionato)
 
             val_capitale = formatta_eur(stato_side.get('saldo', '0'))
-            val_margine = formatta_eur(stato_side.get('margine', '0'))
-            val_residuo = formatta_eur(stato_side.get('disponibile', '0'))
-            val_dd = formatta_eur(stato_side.get('drawdown', '0'))
-            
-            try:
-                dd_num = float(stato_side.get('drawdown', '0'))
-                col_dd = "#ef4444" if dd_num < 0 else ("#09ab3b" if dd_num > 0 else "inherit")
-            except:
-                col_dd = "inherit"
             
             # --- INVESTIMENTO INIZIALE ---
             inv_iniziale_saved = float(prefs_side.get("investimento_iniziale", 0.0))
@@ -2853,7 +2844,6 @@ else:
             if inv_attuale > 0:
                 try:
                     saldo_float = float(stato_side.get('saldo', 0.0))
-                    margine_float = float(stato_side.get('margine', 0.0))
                     diff_val = saldo_float - inv_attuale
                     col_diff = "#4ade80" if diff_val > 0 else ("#ef4444" if diff_val < 0 else "#aaa")
                     sign_diff = "+" if diff_val > 0 else ""
@@ -2868,9 +2858,6 @@ else:
                     pass
 
             st.markdown(f"<div style='font-size: 0.70rem; color: #94a3b8; margin-top: 2px;'>Capitale Totale</div><div style='font-size: 0.88rem; font-weight: bold; color: #FFD700;'>{val_capitale} €</div>{delta_html}", unsafe_allow_html=True)
-            st.markdown(f"<div style='font-size: 0.70rem; color: #94a3b8; margin-top: 3px;'>Margine Utilizzato</div><div style='font-size: 0.88rem; font-weight: bold; color: #ef4444;'>{val_margine} €</div>", unsafe_allow_html=True)
-            st.markdown(f"<div style='font-size: 0.70rem; color: #94a3b8; margin-top: 3px;'>Margine Residuo</div><div style='font-size: 0.88rem; font-weight: bold; color: #4ade80;'>{val_residuo} €</div>", unsafe_allow_html=True)
-            st.markdown(f"<div style='font-size: 0.70rem; color: #94a3b8; margin-top: 3px;'>Drawdown (P/L)</div><div style='font-size: 0.88rem; font-weight: bold; color: {col_dd};'>{val_dd} €</div>", unsafe_allow_html=True)
 
         renderizza_sidebar_stats()
 
@@ -3253,7 +3240,7 @@ else:
                     atr_v = radar_pf_d.get(nome_s, {}).get("timeframes", {}).get(lbl_t, {}).get("atr21")
                 return calcola_parametri_stop_tf(tf_s, atr_v)
 
-            def _calcola_sl_core_trend(dir_ig, ref_val_c, tr_sl_c, sig_act, sig_st, lbl_r, par_p, sig_buf_p, p_val, dec_c, af_entry_sl=None):
+            def _calcola_sl_core_trend(dir_ig, ref_val_c, tr_sl_c, sig_act, sig_st, lbl_r, par_p, sig_buf_p, p_val, dec_c, af_entry_sl=None, kj_ref_c=None):
                 cands_c = []
                 if sig_act and sig_st is not None:
                     cands_c.append((float(sig_st), f"Stop Candela Segnale {lbl_r}: {formatta_numero(sig_st, dec_c)} (Min/Max +- {sig_buf_p} pip)"))
@@ -3263,7 +3250,11 @@ else:
                     sl_v = (float(ref_val_c) - (par_p * p_val)) if dir_ig == 'BUY' else (float(ref_val_c) + (par_p * p_val))
                     cands_c.append((sl_v, f"Paracadute {lbl_r} ({lbl_r} +- {par_p} pip): {formatta_numero(sl_v, dec_c)}"))
                 if af_entry_sl is not None:
-                    cands_c.append((float(af_entry_sl), f"Paracadute Iniziale AF ({par_p} pip): {formatta_numero(af_entry_sl, dec_c)}"))
+                    af_f = float(af_entry_sl)
+                    refs_c = [float(r) for r in (ref_val_c, kj_ref_c) if r is not None]
+                    af_ok = (all(af_f <= (r + 1e-9) for r in refs_c) if dir_ig == 'BUY' else all(af_f >= (r - 1e-9) for r in refs_c))
+                    if af_ok:
+                        cands_c.append((af_f, f"Paracadute Iniziale AF ({par_p} pip): {formatta_numero(af_f, dec_c)}"))
                 if not cands_c:
                     return None, ""
                 return max(cands_c, key=lambda x: x[0]) if dir_ig == 'BUY' else min(cands_c, key=lambda x: x[0])
@@ -3392,7 +3383,8 @@ else:
                         mem_corrente.get(nome, {}).get("signal_candle_active", False),
                         mem_corrente.get(nome, {}).get("signal_stop_price"),
                         lbl_ref_m, par_p_m, sig_buf_m, mult, dec,
-                        af_entry_sl=mem_corrente.get(nome, {}).get("af_entry_stop_price")
+                        af_entry_sl=mem_corrente.get(nome, {}).get("af_entry_stop_price"),
+                        kj_ref_c=kj_val
                     )
                     sl_master_html = ""
                     if len(posizioni) == 1 and sl_core_m is not None:
@@ -3578,7 +3570,8 @@ else:
                                 sl_core, title_core = _calcola_sl_core_trend(
                                     dir, ref_core_val, trailing_sl_core, signal_active, signal_stop,
                                     lbl_ref, par_p_sub, sig_buf_sub, pip_val, dec,
-                                    af_entry_sl=mem_corrente.get(nome, {}).get("af_entry_stop_price")
+                                    af_entry_sl=mem_corrente.get(nome, {}).get("af_entry_stop_price"),
+                                    kj_ref_c=kj_val
                                 )
                                 
                                 if sl_core is not None:
@@ -3935,6 +3928,9 @@ else:
                             af_lvl_ui = int(dati_salvati.get("af_level", 0) or 0)
                             af_prb_ui = bool(dati_salvati.get("af_probe_active", False))
                             af_esl_ui = dati_salvati.get("af_entry_stop_price")
+                            if af_esl_ui is not None and current_kj is not None and stato_attuale in ("LONG", "SHORT"):
+                                if (stato_attuale == "LONG" and float(af_esl_ui) > (float(current_kj) + 1e-9)) or (stato_attuale == "SHORT" and float(af_esl_ui) < (float(current_kj) - 1e-9)):
+                                    af_esl_ui = None
                             af_flat_ui = int(dati_salvati.get("af_flat_candles", 0) or 0)
                             tf_u_ui = str(tf_selected or "HOUR").upper()
                             max_flat_ui = 5 if ("DAY" in tf_u_ui or tf_u_ui == "D1") else (12 if ("HOUR_4" in tf_u_ui or tf_u_ui == "H4") else 24)
