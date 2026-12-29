@@ -2929,16 +2929,17 @@ else:
                 st.session_state.target_tab = "Radar"
             st.rerun()
 
-        # Pulsante XTRADER (sottomodulo dedicato, stesso stile del Radar Trend)
-        st.markdown("<div style='margin-top: 10px; margin-bottom: 5px;'></div>", unsafe_allow_html=True)
-        is_xtrader_sel = (st.session_state.get("vista_sidebar", "CONTO") == "XTRADER")
-        if st.button("🚀 XTRADER", key="btn_xtrader_sidebar", type="primary" if is_xtrader_sel else "secondary", use_container_width=True):
-            if is_xtrader_sel:
-                st.session_state.vista_sidebar = "CONTO"
-                st.session_state.target_tab = "Pfoglio"
-            else:
-                st.session_state.vista_sidebar = "XTRADER"
-            st.rerun()
+        # Pulsante XTRADER (riservato esclusivamente al ruolo MANAGER)
+        if is_manager:
+            st.markdown("<div style='margin-top: 10px; margin-bottom: 5px;'></div>", unsafe_allow_html=True)
+            is_xtrader_sel = (st.session_state.get("vista_sidebar", "CONTO") == "XTRADER")
+            if st.button("🚀 XTRADER", key="btn_xtrader_sidebar", type="primary" if is_xtrader_sel else "secondary", use_container_width=True):
+                if is_xtrader_sel:
+                    st.session_state.vista_sidebar = "CONTO"
+                    st.session_state.target_tab = "Pfoglio"
+                else:
+                    st.session_state.vista_sidebar = "XTRADER"
+                st.rerun()
 
         # --- PUSH LIVE POSSIBILI ENTRATE RADAR IN SIDEBAR (SOTTO XTRADER) ---
         @st.fragment(run_every=15)
@@ -3056,12 +3057,15 @@ else:
     """, unsafe_allow_html=True)
 
     if st.session_state.get("vista_sidebar", "CONTO") == "XTRADER":
-        try:
-            from xtrader import renderizza_xtrader
-            renderizza_xtrader()
-        except Exception as err_xt:
-            st.error(f"⚠️ Errore modulo XTrader: {err_xt}")
-        st.stop()
+        if not is_manager:
+            st.session_state.vista_sidebar = "CONTO"
+        else:
+            try:
+                from xtrader import renderizza_xtrader
+                renderizza_xtrader()
+            except Exception as err_xt:
+                st.error(f"⚠️ Errore modulo XTrader: {err_xt}")
+            st.stop()
 
     mostra_goldfinger = (conto_selezionato == "DANY_REALE")
     mostra_ombra = (conto_selezionato in ("DANY_DEMO", "BONGIOLO_DEMO", "FIORDOK_DEMO"))
