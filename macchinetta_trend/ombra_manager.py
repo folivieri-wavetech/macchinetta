@@ -854,10 +854,25 @@ def elimina_operazione_attiva_ombra(conto: str, oid: str) -> bool:
 
 
 def azzera_database_ombra(conto: str) -> bool:
-    """Azzera le campagne Ombra attive (e relativi incrementi) preservando lo storico delle chiuse."""
+    """Azzera le campagne Ombra attive e azzera i totali in Pfoglio preservando l'archivio storico delle chiuse."""
     data = carica_ombra(conto)
     data["attive"] = {}
+    for c in data.get("chiuse", []):
+        if isinstance(c, dict):
+            c["escluso_pfoglio"] = True
     return salva_ombra(conto, data)
+
+
+def calcola_pnl_storico_pfoglio(chiuse: list) -> float:
+    """Somma il P/L delle sole operazioni chiuse successive all'ultimo reset Pfoglio."""
+    return round(
+        sum(
+            float(c.get("pnl_totale_eur", 0) or 0)
+            for c in (chiuse or [])
+            if isinstance(c, dict) and not c.get("escluso_pfoglio")
+        ),
+        2,
+    )
 
 
 def elimina_storico_ombra(conto: str, oid: str = None) -> bool:

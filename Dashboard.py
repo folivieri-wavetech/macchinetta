@@ -2808,58 +2808,6 @@ else:
             st.session_state.logged_in = False
             st.session_state.pop("nascondi_fiordok_reale", None)
             st.rerun()
-            
-        # --- AGGIUNTA CAPITALE TOTALE IN SIDEBAR (LIVE) ---
-        @st.fragment(run_every=15)
-        def renderizza_sidebar_stats():
-            stato_side = leggi_stato_sistema(conto_selezionato)
-            prefs_side = carica_preferenze(conto_selezionato)
-
-            val_capitale = formatta_eur(stato_side.get('saldo', '0'))
-            
-            # --- INVESTIMENTO INIZIALE ---
-            inv_iniziale_saved = float(prefs_side.get("investimento_iniziale", 0.0))
-            def salva_inv_side():
-                key_k = f"side_inv_input_{conto_selezionato}"
-                if key_k in st.session_state:
-                    p = carica_preferenze(conto_selezionato)
-                    p["investimento_iniziale"] = float(st.session_state[key_k])
-                    salva_preferenze(conto_selezionato, p)
-
-            st.number_input(
-                "💰 Investimento Iniziale (€)",
-                min_value=0.0,
-                value=inv_iniziale_saved,
-                step=500.0,
-                format="%.2f",
-                key=f"side_inv_input_{conto_selezionato}",
-                disabled=(not is_operativo),
-                help="Disabilitato: profilo Viewer non operativo" if not is_operativo else None,
-                on_change=salva_inv_side
-            )
-
-            # Calcolo Delta assoluto e percentuale rispetto all'Investimento Iniziale
-            delta_html = ""
-            inv_attuale = float(st.session_state.get(f"side_inv_input_{conto_selezionato}", inv_iniziale_saved))
-            if inv_attuale > 0:
-                try:
-                    saldo_float = float(stato_side.get('saldo', 0.0))
-                    diff_val = saldo_float - inv_attuale
-                    col_diff = "#4ade80" if diff_val > 0 else ("#ef4444" if diff_val < 0 else "#aaa")
-                    sign_diff = "+" if diff_val > 0 else ""
-                    diff_eur_str = formatta_eur(diff_val)
-                    
-                    diff_pct = (diff_val / inv_attuale) * 100.0
-                    sign_pct = "+" if diff_pct > 0 else ""
-                    pct_str = f" {sign_pct}{diff_pct:.2f}%"
-                        
-                    delta_html = f"<div style='font-size: 0.72rem; font-weight: bold; color: {col_diff}; margin-top: 1px;'>({sign_diff}{diff_eur_str}{pct_str})</div>"
-                except Exception:
-                    pass
-
-            st.markdown(f"<div style='font-size: 0.70rem; color: #94a3b8; margin-top: 2px;'>Capitale Totale</div><div style='font-size: 0.88rem; font-weight: bold; color: #FFD700;'>{val_capitale} €</div>{delta_html}", unsafe_allow_html=True)
-
-        renderizza_sidebar_stats()
 
         # Pulsante RADAR TREND posizionato stabilmente fuori da ogni fragment temporizzato
         st.markdown("""
@@ -3680,6 +3628,57 @@ else:
             html_pos += f"<tr class='ig-row' style='background-color: rgba(255,255,255,0.05); border-top: 2px solid #888;'><td class='col-mercato' style='font-weight: normal;'>Totale</td>{empty_tds}<td class='{totale_class}' style='font-size: 1rem;'>{totale_pnl_portafoglio:.0f} €</td></tr>\n</tbody></table></div>"
             
             if not pos_data: html_pos = "<h4 style='margin-top: 20px; text-align: center;'><u>Posizioni Aperte</u></h4><p style='color: #888; font-style: italic; text-align: center;'>Nessuna posizione aperta al momento.</p>"
+
+            # --- INVESTIMENTO INIZIALE & CAPITALE TOTALE AFFIANCATI (SOPRA POSIZIONI APERTE) ---
+            prefs_pf = carica_preferenze(conto_selezionato)
+            val_capitale_pf = formatta_eur(stato.get('saldo', '0'))
+            inv_iniziale_saved_pf = float(prefs_pf.get("investimento_iniziale", 0.0))
+
+            def salva_inv_pf():
+                key_pf = f"pf_inv_input_{conto_selezionato}"
+                if key_pf in st.session_state:
+                    p = carica_preferenze(conto_selezionato)
+                    p["investimento_iniziale"] = float(st.session_state[key_pf])
+                    salva_preferenze(conto_selezionato, p)
+
+            _, col_inv_pf, col_cap_pf, _ = st.columns([0.8, 1.5, 1.5, 0.8], vertical_alignment="center")
+            with col_inv_pf:
+                st.number_input(
+                    "💰 Investimento Iniziale (€)",
+                    min_value=0.0,
+                    value=inv_iniziale_saved_pf,
+                    step=500.0,
+                    format="%.2f",
+                    key=f"pf_inv_input_{conto_selezionato}",
+                    disabled=(not is_operativo),
+                    help="Disabilitato: profilo Viewer non operativo" if not is_operativo else None,
+                    on_change=salva_inv_pf
+                )
+
+            delta_html_pf = ""
+            inv_attuale_pf = float(st.session_state.get(f"pf_inv_input_{conto_selezionato}", inv_iniziale_saved_pf))
+            if inv_attuale_pf > 0:
+                try:
+                    saldo_float_pf = float(stato.get('saldo', 0.0))
+                    diff_val_pf = saldo_float_pf - inv_attuale_pf
+                    col_diff_pf = "#4ade80" if diff_val_pf > 0 else ("#ef4444" if diff_val_pf < 0 else "#aaa")
+                    sign_diff_pf = "+" if diff_val_pf > 0 else ""
+                    diff_eur_str_pf = formatta_eur(diff_val_pf)
+                    diff_pct_pf = (diff_val_pf / inv_attuale_pf) * 100.0
+                    sign_pct_pf = "+" if diff_pct_pf > 0 else ""
+                    delta_html_pf = f"<div style='font-size: 0.78rem; font-weight: bold; color: {col_diff_pf}; margin-top: 2px;'>({sign_diff_pf}{diff_eur_str_pf} {sign_pct_pf}{diff_pct_pf:.2f}%)</div>"
+                except Exception:
+                    pass
+
+            with col_cap_pf:
+                st.markdown(
+                    f"<div style='text-align: center; background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 215, 0, 0.25); border-radius: 8px; padding: 8px 12px;'>"
+                    f"<div style='font-size: 0.76rem; color: #94a3b8; margin-bottom: 2px;'>Capitale Totale</div>"
+                    f"<div style='font-size: 1.10rem; font-weight: 700; color: #FFD700; line-height: 1.2;'>{val_capitale_pf} €</div>"
+                    f"{delta_html_pf}"
+                    f"</div>",
+                    unsafe_allow_html=True,
+                )
 
             st.html(html_pos)
             
@@ -5460,6 +5459,7 @@ else:
                     azzera_database_ombra,
                     elimina_storico_ombra,
                     calcola_pnl_eur_ombra,
+                    calcola_pnl_storico_pfoglio,
                     calcola_margine_ombra,
                     calcola_tk_kj_locali_ombra,
                 )
@@ -5531,7 +5531,7 @@ else:
                         "incr_rows": incr_rows,
                     }
 
-                tot_pnl_storico_chiuse = sum(float(c.get("pnl_totale_eur", 0) or 0) for c in chiuse)
+                tot_pnl_storico_chiuse = calcola_pnl_storico_pfoglio(chiuse)
                 tot_pnl_inc_realizzate_attive = sum(float(det.get("pnl_inc_real_eur", 0) or 0) for det in dettagli_attive.values())
                 tot_pnl_cumulato = round(tot_pnl_storico_chiuse + tot_pnl_inc_realizzate_attive, 2)
 
@@ -6061,7 +6061,7 @@ else:
                                     st.rerun()
 
                 with sub_om_reset:
-                    st.caption(f"Azzera solo le Campagne Ombra Attive (e relativi incrementi) di {conto_selezionato}, preservando lo Storico operazioni chiuse. Nessun effetto su IG.")
+                    st.caption(f"Azzera le Campagne Ombra Attive e azzera P/L Cumulato e P/L Totale in Pfoglio di {conto_selezionato}, mantenendo le operazioni chiuse nella tab Storico. Nessun effetto su IG.")
                     rst_conf_key = f"om_reset_confirm_{conto_selezionato}"
                     if not st.session_state.get(rst_conf_key, False):
                         if st.button(
@@ -6073,7 +6073,7 @@ else:
                             st.session_state[rst_conf_key] = True
                             st.rerun()
                     else:
-                        st.warning(f"⚠️ Confermi di voler azzerare tutte le Campagne Ombra Attive di **{conto_selezionato}**? *(Lo Storico chiuse verrà mantenuto.)*")
+                        st.warning(f"⚠️ Confermi di voler azzerare le Campagne Ombra Attive e i relativi P/L Cumulato / Totale in Pfoglio di **{conto_selezionato}**? *(Le operazioni chiuse resteranno consultabili in Storico.)*")
                         cr1, cr2, _ = st.columns([1.4, 1.0, 3.0])
                         with cr1:
                             if st.button(
@@ -7374,7 +7374,7 @@ else:
                         dialog_reset_db_report(file_report, min_date, max_date, df_report)
                 
                 prefs_tab = carica_preferenze(conto_selezionato)
-                inv_iniziale_tab = float(st.session_state.get(f"side_inv_input_{conto_selezionato}", prefs_tab.get("investimento_iniziale", 0.0)))
+                inv_iniziale_tab = float(st.session_state.get(f"pf_inv_input_{conto_selezionato}", prefs_tab.get("investimento_iniziale", 0.0)))
                 
                 st.markdown(f"""
                 <div style='text-align: center; margin: 10px auto 20px auto; padding: 6px 14px; background: rgba(255,215,0,0.06); border: 1px solid rgba(255,215,0,0.25); border-radius: 8px; max-width: 440px;'>
