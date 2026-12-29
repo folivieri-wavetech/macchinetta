@@ -228,7 +228,7 @@ class OneShotRunner:
                 if r and r.status_code == 200:
                     data = r.json() or {}
                     ls_ep = str(data.get("lightstreamerEndpoint") or ls_ep).rstrip("/")
-                    acc_id = str(data.get("currentAccountId") or acc_id).strip()
+                    acc_id = str(data.get("currentAccountId") or data.get("accountId") or acc_id).strip()
             except Exception as e:
                 self.log(f"ℹ️ GET /session meta fallback default ({e})")
 
@@ -572,7 +572,7 @@ class OneShotRunner:
             elif kind == "candle":
                 _, ep, o_v, h_v, l_v, c_v, complete, bar_ts = ev
                 bar_ts_i = int(bar_ts)
-                if complete:
+                if complete and int(now_ms) >= (bar_ts_i + HOUR_MS - 5000):
                     self._stream_closed_bars.setdefault(ep, set()).add(bar_ts_i)
                     # Mantiene leggero il set storico chiuso
                     if len(self._stream_closed_bars[ep]) > 32:

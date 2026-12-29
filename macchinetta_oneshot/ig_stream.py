@@ -346,6 +346,7 @@ class IgLightstreamerTLCP:
                 url = f"{ep}/lightstreamer/create_session.txt?LS_protocol=TLCP-2.1.0"
                 body = {
                     "LS_adapter_set": "DEFAULT",
+                    "LS_cid": "mgQkwtwdysogQz2BJ4Ji kOj2Bg",
                     "LS_user": acc,
                     "LS_password": f"CST-{cst}|XST-{xst}",
                     "LS_polling": "false",
