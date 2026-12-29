@@ -2263,44 +2263,193 @@ def calcola_default_range_da_atr_dash(conto, nome):
     dts_suggerito = max(1, int(round(tp_suggerito / 8.0)))
     return tp_suggerito, opp_suggerito, dts_suggerito
 
+def raccogli_stato_radar_trend(conto_selezionato=None, includi_pnl=True):
+    """
+    Raccoglie lo stato completo del Radar Trend Multi-Timeframe (H1, H4, D1)
+    come fonte unica condivisa tra schermata Radar e widget live in Sidebar.
+    Restituisce (ts_aggiornamento, gruppi_risultati, possibili_entrate).
+    """
+    radar_data = {}
+    ts_aggiornamento = None
+    prezzi_live = {}
+
+    accs = get_accounts()
+    if conto_selezionato:
+        accs = [c for c in accs if c != conto_selezionato] + [conto_selezionato]
+    cache_kj_master = carica_cache_ultimi_kj(conto_selezionato)
+
+    for c_dir in accs:
+        r_file = os.path.join(c_dir, "radar_trend.json")
+        if os.path.exists(r_file):
+            try:
+                with open(r_file, "r", encoding="utf-8") as f_rf:
+                    rf_d = json.load(f_rf)
+                    d_r = rf_d.get("radar_trend", {})
+                    ts_r = rf_d.get("radar_trend_ts")
+                    if d_r:
+                        radar_data.update(d_r)
+                        if not ts_aggiornamento or (ts_r and ts_r > ts_aggiornamento):
+                            ts_aggiornamento = ts_r
+            except Exception:
+                pass
+        st_file = os.path.join(c_dir, STATO_SISTEMA)
+        if os.path.exists(st_file):
+            try:
+                with open(st_file, "r", encoding="utf-8") as f_st:
+                    st_d = json.load(f_st)
+                    pl = st_d.get("prezzi_live", {})
+                    if pl:
+                        prezzi_live.update(pl)
+            except Exception:
+                pass
+
+    if not ts_aggiornamento:
+        ts_aggiornamento = now_it().strftime("%d/%m/%Y %H:%M:%S")
+
+    gruppi_tabelle = [
+        ("💱 Cross Forex", ["AUD/NZD", "CAD/JPY", "CHF/JPY", "EUR/JPY", "GBP/JPY", "GBP/USD", "USD/CAD", "USD/CHF", "USD/JPY"], "#38bdf8"),
+        ("🪙 Commodities & Indici (Spot Gold, US 500)", ["Spot Gold", "US 500 Cash"], "#f59e0b")
+    ]
+    tf_map_code = {"H1": "HOUR", "H4": "HOUR_4", "D1": "DAY"}
+    check_dirs = [conto_selezionato] + [d for d in accs if d != conto_selezionato] if conto_selezionato else accs
+
+    def _map_tf_lbl(tf_raw):
+        tf_s = str(tf_raw or "HOUR")
+        return "M5" if "MINUTE_5" in tf_s else ("H1" if "HOUR" in tf_s and "HOUR_4" not in tf_s else ("H4" if "HOUR_4" in tf_s else "D1"))
+
+    gruppi_risultati = []
+    possibili_entrate = []
+
+    for titolo_gruppo, lista_strumenti, col_titolo_gruppo in gruppi_tabelle:
+        righe_gruppo = []
+        for s_nome in lista_strumenti:
+            cfg_s = CONFIG_STRUMENTI.get(s_nome, {})
+            dec = cfg_s.get("decimali", 2)
+            mult = cfg_s.get("moltiplicatore", 0.0001)
+            px = prezzi_live.get(s_nome)
+            tf_dict = radar_data.get(s_nome, {}).get("timeframes", {})
+
+            valore_punto = cfg_s.get("valore_punto", 1)
+            valuta = cfg_s.get("valuta", "USD")
+            c_rate = get_eur_rate(valuta, prezzi_live) if includi_pnl else 1.0
+
+            def _calc_pnl_posizioni(pos_list, default_dir):
+                tot_pts = 0.0
+                tot_eur = 0.0
+                has_p = False
+                if includi_pnl and px and isinstance(px, (int, float)):
+                    for p_item in (pos_list or []):
+                        e_px = p_item.get("entry")
+                        sz = p_item.get("size", 1)
+                        d_pos = p_item.get("direction", default_dir)
+                        if e_px and isinstance(e_px, (int, float)) and e_px > 0:
+                            has_p = True
+                            diff = (px - e_px) if d_pos == "LONG" else (e_px - px)
+                            pts = diff / mult
+                            tot_pts += pts * sz
+                            tot_eur += pts * sz * valore_punto * c_rate
+                return has_p, tot_pts, tot_eur
+
+            trades_tf = {}
+            ombra_tf = {}
+            for c_dir in check_dirs:
+                if not c_dir:
+                    continue
+                conto_short = c_dir.replace("_DEMO", "").replace("_REALE", "")
+                try:
+                    mem_c = carica_memoria_trend(c_dir)
+                    mem_s = mem_c.get(s_nome, {})
+                    if mem_s.get("attivo", False) and mem_s.get("stato") in ("LONG", "SHORT"):
+                        tf_lbl = _map_tf_lbl(mem_s.get("timeframe", "HOUR"))
+                        if tf_lbl not in trades_tf:
+                            pos_all = list(mem_s.get("posizioni_core", [])) + list(mem_s.get("posizioni_incr", []))
+                            has_pos, tot_pnl_pts, tot_pnl_eur = _calc_pnl_posizioni(pos_all, mem_s.get("stato"))
+                            trades_tf[tf_lbl] = {
+                                "stato": mem_s.get("stato"),
+                                "conto": conto_short,
+                                "is_profit": (tot_pnl_eur >= 0) if has_pos else True,
+                                "pnl_pts": tot_pnl_pts,
+                                "pnl_eur": tot_pnl_eur
+                            }
+                except Exception:
+                    pass
+                try:
+                    om_file = os.path.join(c_dir, "ombra_trend.json")
+                    if os.path.exists(om_file):
+                        with open(om_file, "r", encoding="utf-8") as f_om:
+                            om_attive = (json.load(f_om) or {}).get("attive", {})
+                        for camp_om in om_attive.values():
+                            if camp_om.get("nome") != s_nome:
+                                continue
+                            dir_om = str(camp_om.get("direzione") or camp_om.get("stato") or "").upper()
+                            if dir_om not in ("LONG", "SHORT"):
+                                continue
+                            tf_lbl_om = _map_tf_lbl(camp_om.get("timeframe", "HOUR"))
+                            if tf_lbl_om not in ombra_tf:
+                                pos_core_om = camp_om.get("posizioni_core") or (
+                                    [{"entry": camp_om.get("entry_price"), "size": camp_om.get("size", 1), "direction": dir_om}]
+                                    if camp_om.get("entry_price") else []
+                                )
+                                pos_all_om = list(pos_core_om) + list(camp_om.get("posizioni_incr", []))
+                                has_pos_om, tot_pts_om, tot_eur_om = _calc_pnl_posizioni(pos_all_om, dir_om)
+                                ombra_tf[tf_lbl_om] = {
+                                    "stato": dir_om,
+                                    "conto": conto_short,
+                                    "is_profit": (tot_eur_om >= 0) if has_pos_om else True,
+                                    "pnl_pts": tot_pts_om,
+                                    "pnl_eur": tot_eur_om
+                                }
+                except Exception:
+                    pass
+
+            celle = {}
+            for lbl_key in ("H1", "H4", "D1"):
+                try:
+                    t_data = tf_dict.get(lbl_key, {})
+                    kj_v = t_data.get("kj")
+                    dist_p = t_data.get("dist_pips")
+                    vicino = t_data.get("vicino", False)
+
+                    # Fonte primaria certificata: candela chiusa da cache_ultimi_rilevamenti_kj (stessa di KJ55-TK21)
+                    riga_cache = cache_kj_master.get(s_nome, {}).get(lbl_key)
+                    kj_c, _, _ = estrai_valori_kj_tk_riga(riga_cache)
+                    if kj_c is not None:
+                        kj_v = kj_c
+                        if px and isinstance(px, (int, float)):
+                            dist_p = round(abs(px - kj_v) / mult)
+                            vicino = (dist_p < 20)
+                    elif kj_v is None and px and isinstance(px, (int, float)):
+                        tf_code = tf_map_code.get(lbl_key, "HOUR")
+                        candele_c = carica_candele_locali_dash(conto_selezionato or "FIORDOK_DEMO", s_nome, tf_code)
+                        kj_c = calcola_kj55_da_candele_dash(candele_c, 55)
+                        if kj_c is not None:
+                            kj_v = kj_c
+                            dist_p = round(abs(px - kj_v) / mult)
+                            vicino = (dist_p < 20)
+
+                    if lbl_key in trades_tf:
+                        celle[lbl_key] = {"kind": "TREND", "info": trades_tf[lbl_key], "kj_v": kj_v}
+                    elif lbl_key in ombra_tf:
+                        celle[lbl_key] = {"kind": "OMBRA", "info": ombra_tf[lbl_key], "kj_v": kj_v}
+                    elif kj_v is None or dist_p is None:
+                        celle[lbl_key] = {"kind": "VUOTO"}
+                    else:
+                        is_vicino = bool(vicino)
+                        celle[lbl_key] = {"kind": "RADAR", "kj_v": kj_v, "dist_p": dist_p, "vicino": is_vicino}
+                        if is_vicino:
+                            possibili_entrate.append({"nome": s_nome, "tf": lbl_key})
+                except Exception:
+                    celle[lbl_key] = {"kind": "VUOTO"}
+
+            righe_gruppo.append({"nome": s_nome, "dec": dec, "px": px, "celle": celle})
+        gruppi_risultati.append((titolo_gruppo, col_titolo_gruppo, righe_gruppo))
+
+    return ts_aggiornamento, gruppi_risultati, possibili_entrate
+
+
 def renderizza_schermata_radar(conto_selezionato=None):
     try:
-        radar_data = {}
-        ts_aggiornamento = None
-        prezzi_live = {}
-        
-        accs = get_accounts()
-        if conto_selezionato:
-            accs = [c for c in accs if c != conto_selezionato] + [conto_selezionato]
-        cache_kj_master = carica_cache_ultimi_kj(conto_selezionato)
-            
-        for c_dir in accs:
-            r_file = os.path.join(c_dir, "radar_trend.json")
-            if os.path.exists(r_file):
-                try:
-                    with open(r_file, "r", encoding="utf-8") as f_rf:
-                        rf_d = json.load(f_rf)
-                        d_r = rf_d.get("radar_trend", {})
-                        ts_r = rf_d.get("radar_trend_ts")
-                        if d_r:
-                            radar_data.update(d_r)
-                            if not ts_aggiornamento or (ts_r and ts_r > ts_aggiornamento):
-                                ts_aggiornamento = ts_r
-                except Exception:
-                    pass
-            st_file = os.path.join(c_dir, STATO_SISTEMA)
-            if os.path.exists(st_file):
-                try:
-                    with open(st_file, "r", encoding="utf-8") as f_st:
-                        st_d = json.load(f_st)
-                        pl = st_d.get("prezzi_live", {})
-                        if pl:
-                            prezzi_live.update(pl)
-                except Exception:
-                    pass
-                    
-        if not ts_aggiornamento:
-            ts_aggiornamento = now_it().strftime("%d/%m/%Y %H:%M:%S")
+        ts_aggiornamento, gruppi_risultati, _ = raccogli_stato_radar_trend(conto_selezionato, includi_pnl=True)
 
         col_radar_info, col_radar_btn = st.columns([5.2, 1.0])
         with col_radar_info:
@@ -2341,14 +2490,8 @@ def renderizza_schermata_radar(conto_selezionato=None):
                 st.session_state.target_tab = "Trend"
                 st.rerun()
 
-        gruppi_tabelle = [
-            ("💱 Cross Forex", ["AUD/NZD", "CAD/JPY", "CHF/JPY", "EUR/JPY", "GBP/JPY", "GBP/USD", "USD/CAD", "USD/CHF", "USD/JPY"], "#38bdf8"),
-            ("🪙 Commodities & Indici (Spot Gold, US 500)", ["Spot Gold", "US 500 Cash"], "#f59e0b")
-        ]
-        tf_map_code = {"H1": "HOUR", "H4": "HOUR_4", "D1": "DAY"}
-        
         html_output = ""
-        for g_idx, (titolo_gruppo, lista_strumenti, col_titolo_gruppo) in enumerate(gruppi_tabelle):
+        for g_idx, (titolo_gruppo, col_titolo_gruppo, righe_gruppo) in enumerate(gruppi_risultati):
             margin_top = "0px" if g_idx == 0 else "14px"
             html_table = f"""
             <div style='margin-top: {margin_top}; margin-bottom: 5px; font-size: 0.78rem; font-weight: 700; color: {col_titolo_gruppo}; text-transform: uppercase; letter-spacing: 0.04em; display: flex; align-items: center; gap: 6px;'>
@@ -2373,171 +2516,57 @@ def renderizza_schermata_radar(conto_selezionato=None):
                 </thead>
                 <tbody>
             """
-            
-            for idx, s_nome in enumerate(lista_strumenti):
-                cfg_s = CONFIG_STRUMENTI.get(s_nome, {})
-                dec = cfg_s.get("decimali", 2)
-                mult = cfg_s.get("moltiplicatore", 0.0001)
-                px = prezzi_live.get(s_nome)
-                
-                info_r = radar_data.get(s_nome, {})
-                tf_dict = info_r.get("timeframes", {})
-                
-                # Raccogli tutti i trade attivi (Trend e Ombra) per questo strumento su tutti i conti/timeframe
-                trades_tf = {}
-                ombra_tf = {}
-                valore_punto = cfg_s.get("valore_punto", 1)
-                valuta = cfg_s.get("valuta", "USD")
-                c_rate = get_eur_rate(valuta, prezzi_live)
 
-                def _map_tf_lbl(tf_raw):
-                    tf_s = str(tf_raw or "HOUR")
-                    return "M5" if "MINUTE_5" in tf_s else ("H1" if "HOUR" in tf_s and "HOUR_4" not in tf_s else ("H4" if "HOUR_4" in tf_s else "D1"))
-
-                def _calc_pnl_posizioni(pos_list, default_dir):
-                    tot_pts = 0.0
-                    tot_eur = 0.0
-                    has_p = False
-                    if px and isinstance(px, (int, float)):
-                        for p_item in (pos_list or []):
-                            e_px = p_item.get("entry")
-                            sz = p_item.get("size", 1)
-                            d_pos = p_item.get("direction", default_dir)
-                            if e_px and isinstance(e_px, (int, float)) and e_px > 0:
-                                has_p = True
-                                diff = (px - e_px) if d_pos == "LONG" else (e_px - px)
-                                pts = diff / mult
-                                tot_pts += pts * sz
-                                tot_eur += pts * sz * valore_punto * c_rate
-                    return has_p, tot_pts, tot_eur
-
-                check_dirs = [conto_selezionato] + [d for d in accs if d != conto_selezionato] if conto_selezionato else accs
-                for c_dir in check_dirs:
-                    if not c_dir: continue
-                    conto_short = c_dir.replace("_DEMO", "").replace("_REALE", "")
-                    try:
-                        mem_c = carica_memoria_trend(c_dir)
-                        mem_s = mem_c.get(s_nome, {})
-                        if mem_s.get("attivo", False) and mem_s.get("stato") in ("LONG", "SHORT"):
-                            tf_lbl = _map_tf_lbl(mem_s.get("timeframe", "HOUR"))
-                            if tf_lbl not in trades_tf:
-                                pos_all = list(mem_s.get("posizioni_core", [])) + list(mem_s.get("posizioni_incr", []))
-                                has_pos, tot_pnl_pts, tot_pnl_eur = _calc_pnl_posizioni(pos_all, mem_s.get("stato"))
-                                trades_tf[tf_lbl] = {
-                                    "stato": mem_s.get("stato"),
-                                    "conto": conto_short,
-                                    "is_profit": (tot_pnl_eur >= 0) if has_pos else True,
-                                    "pnl_pts": tot_pnl_pts,
-                                    "pnl_eur": tot_pnl_eur
-                                }
-                    except Exception:
-                        pass
-                    try:
-                        om_file = os.path.join(c_dir, "ombra_trend.json")
-                        if os.path.exists(om_file):
-                            with open(om_file, "r", encoding="utf-8") as f_om:
-                                om_attive = (json.load(f_om) or {}).get("attive", {})
-                            for camp_om in om_attive.values():
-                                if camp_om.get("nome") != s_nome:
-                                    continue
-                                dir_om = str(camp_om.get("direzione") or camp_om.get("stato") or "").upper()
-                                if dir_om not in ("LONG", "SHORT"):
-                                    continue
-                                tf_lbl_om = _map_tf_lbl(camp_om.get("timeframe", "HOUR"))
-                                if tf_lbl_om not in ombra_tf:
-                                    pos_core_om = camp_om.get("posizioni_core") or (
-                                        [{"entry": camp_om.get("entry_price"), "size": camp_om.get("size", 1), "direction": dir_om}]
-                                        if camp_om.get("entry_price") else []
-                                    )
-                                    pos_all_om = list(pos_core_om) + list(camp_om.get("posizioni_incr", []))
-                                    has_pos_om, tot_pts_om, tot_eur_om = _calc_pnl_posizioni(pos_all_om, dir_om)
-                                    ombra_tf[tf_lbl_om] = {
-                                        "stato": dir_om,
-                                        "conto": conto_short,
-                                        "is_profit": (tot_eur_om >= 0) if has_pos_om else True,
-                                        "pnl_pts": tot_pts_om,
-                                        "pnl_eur": tot_eur_om
-                                    }
-                    except Exception:
-                        pass
-                
+            for idx, riga in enumerate(righe_gruppo):
+                s_nome = riga["nome"]
+                dec = riga["dec"]
+                px = riga["px"]
+                celle = riga["celle"]
                 px_str = f"<b>{px:.{dec}f}</b>" if (px and isinstance(px, (int, float))) else "<span style='color:#64748b;'>-</span>"
-                
+
                 def format_radar_cell(lbl_key):
-                    try:
-                        t_data = tf_dict.get(lbl_key, {})
-                        kj_v = t_data.get("kj")
-                        dist_p = t_data.get("dist_pips")
-                        dir_p = t_data.get("dir", "-")
-                        vicino = t_data.get("vicino", False)
-                        
-                        # Fonte primaria certificata: candela chiusa da cache_ultimi_rilevamenti_kj (stessa di KJ55-TK21)
-                        riga_cache = cache_kj_master.get(s_nome, {}).get(lbl_key)
-                        kj_c, tk_c, atr_c = estrai_valori_kj_tk_riga(riga_cache)
-                        if kj_c is not None:
-                            kj_v = kj_c
-                            if px and isinstance(px, (int, float)):
-                                diff_pts = px - kj_v
-                                dist_p = round(abs(diff_pts) / mult)
-                                dir_p = "Possibile Entrata"
-                                vicino = (dist_p < 20)
-                        elif kj_v is None and px and isinstance(px, (int, float)):
-                            tf_code = tf_map_code.get(lbl_key, "HOUR")
-                            candele_c = carica_candele_locali_dash(conto_selezionato or "FIORDOK_DEMO", s_nome, tf_code)
-                            kj_c = calcola_kj55_da_candele_dash(candele_c, 55)
-                            if kj_c is not None:
-                                kj_v = kj_c
-                                diff_pts = px - kj_v
-                                dist_p = round(abs(diff_pts) / mult)
-                                dir_p = "Possibile Entrata"
-                                vicino = (dist_p < 20)
+                    cella = celle.get(lbl_key, {"kind": "VUOTO"})
+                    kind = cella.get("kind")
 
-                        def _render_active_cell(badge_lbl, t_info, bg_css, border_col, title_col, tip_prefix=""):
-                            st_val = t_info["stato"]
-                            ct_val = t_info["conto"]
-                            is_profit = t_info.get("is_profit", True)
-                            pnl_pts = t_info.get("pnl_pts", 0.0)
-                            pnl_eur = t_info.get("pnl_eur", 0.0)
-                            col_dir_tr = "#4ade80" if is_profit else "#f87171"
-                            icon_dir = "🟢" if is_profit else "🔴"
+                    def _render_active_cell(badge_lbl, t_info, kj_v, bg_css, border_col, title_col, tip_prefix=""):
+                        st_val = t_info["stato"]
+                        ct_val = t_info["conto"]
+                        is_profit = t_info.get("is_profit", True)
+                        pnl_pts = t_info.get("pnl_pts", 0.0)
+                        pnl_eur = t_info.get("pnl_eur", 0.0)
+                        col_dir_tr = "#4ade80" if is_profit else "#f87171"
+                        icon_dir = "🟢" if is_profit else "🔴"
 
-                            if abs(pnl_eur) < 10 and abs(pnl_eur) >= 0.05:
-                                pnl_fmt = f"+{pnl_eur:.1f}" if pnl_eur > 0 else f"{pnl_eur:.1f}"
-                            else:
-                                pnl_fmt = f"+{pnl_eur:.0f}" if pnl_eur > 0 else (f"{pnl_eur:.0f}" if pnl_eur < 0 else "0")
-                            pnl_str = f"{pnl_fmt} €"
-
-                            pnl_pts_sign = f"+{pnl_pts:.0f}" if pnl_pts > 0 else f"{pnl_pts:.0f}"
-                            title_tip = f"{tip_prefix}Conto: {ct_val} ({st_val}) | PnL: {pnl_str} ({pnl_pts_sign} pt)".replace("'", "&#39;")
-                            kj_line = f"<span style='font-size:0.60rem; color:#FFFF00; font-weight:500;'>KJ: {kj_v:.{dec}f}</span>" if (kj_v is not None) else "<span style='font-size:0.60rem; color:#64748b;'>-</span>"
-                            return f"<div style='background: {bg_css}; border: 2px solid {border_col}; border-radius: 4px; padding: 2px 4px; text-align: center; line-height: 1.15;' title='{title_tip}'><b style='color: {title_col}; font-size: 0.70rem;'>{badge_lbl}</b><br><span style='white-space: nowrap;'><span style='font-size:0.66rem; color:{col_dir_tr}; font-weight:bold;'>{icon_dir} {st_val}</span> <span style='font-size:0.60rem; color:{col_dir_tr}; font-weight:600;'>({pnl_str})</span></span><br>{kj_line}</div>"
-
-                        if lbl_key in trades_tf:
-                            return _render_active_cell("IN TREND", trades_tf[lbl_key], "rgba(59, 130, 246, 0.2)", "#3b82f6", "#60a5fa")
-                        if lbl_key in ombra_tf:
-                            return _render_active_cell("OMBRA", ombra_tf[lbl_key], "rgba(203, 213, 225, 0.16)", "#cbd5e1", "#e2e8f0", tip_prefix="Ombra | ")
-
-                        if kj_v is None or dist_p is None:
-                            return "<div style='color: #64748b; text-align: center; font-size: 0.75rem;'>-</div>"
-                            
-                        kj_formatted = f"{kj_v:.{dec}f}"
-                        dist_int = int(round(dist_p))
-                        dir_label = "Possibile Entrata"
-                        col_gold = "#fbbf24" # Giallo oro
-                        
-                        if vicino:
-                            bg_cell = "rgba(251, 191, 36, 0.2)"
-                            bdr_cell = "#f59e0b"
-                            return f"<div style='background: {bg_cell}; border: 1px solid {bdr_cell}; border-radius: 4px; padding: 2px 4px; text-align: center; line-height: 1.15;'><b style='color: {col_gold}; font-size: 0.64rem;'>⚡ {dist_int} punti</b><br><span style='font-size:0.64rem; color:{col_gold}; font-weight:bold;'>{dir_label}</span><br><span style='font-size:0.60rem; color:#FFFF00; font-weight:500;'>KJ: {kj_formatted}</span></div>"
+                        if abs(pnl_eur) < 10 and abs(pnl_eur) >= 0.05:
+                            pnl_fmt = f"+{pnl_eur:.1f}" if pnl_eur > 0 else f"{pnl_eur:.1f}"
                         else:
-                            return f"<div style='text-align: center; color: #94a3b8; line-height: 1.15;'><span style='font-weight: bold; font-size: 0.64rem;'>{dist_int} punti</span><br><span style='font-size:0.64rem; color:{col_gold};'>{dir_label}</span><br><span style='font-size:0.60rem; color:#FFFF00; font-weight:500;'>KJ: {kj_formatted}</span></div>"
-                    except Exception:
+                            pnl_fmt = f"+{pnl_eur:.0f}" if pnl_eur > 0 else (f"{pnl_eur:.0f}" if pnl_eur < 0 else "0")
+                        pnl_str = f"{pnl_fmt} €"
+
+                        pnl_pts_sign = f"+{pnl_pts:.0f}" if pnl_pts > 0 else f"{pnl_pts:.0f}"
+                        title_tip = f"{tip_prefix}Conto: {ct_val} ({st_val}) | PnL: {pnl_str} ({pnl_pts_sign} pt)".replace("'", "&#39;")
+                        kj_line = f"<span style='font-size:0.60rem; color:#FFFF00; font-weight:500;'>KJ: {kj_v:.{dec}f}</span>" if (kj_v is not None) else "<span style='font-size:0.60rem; color:#64748b;'>-</span>"
+                        return f"<div style='background: {bg_css}; border: 2px solid {border_col}; border-radius: 4px; padding: 2px 4px; text-align: center; line-height: 1.15;' title='{title_tip}'><b style='color: {title_col}; font-size: 0.70rem;'>{badge_lbl}</b><br><span style='white-space: nowrap;'><span style='font-size:0.66rem; color:{col_dir_tr}; font-weight:bold;'>{icon_dir} {st_val}</span> <span style='font-size:0.60rem; color:{col_dir_tr}; font-weight:600;'>({pnl_str})</span></span><br>{kj_line}</div>"
+
+                    if kind == "TREND":
+                        return _render_active_cell("IN TREND", cella["info"], cella.get("kj_v"), "rgba(59, 130, 246, 0.2)", "#3b82f6", "#60a5fa")
+                    if kind == "OMBRA":
+                        return _render_active_cell("OMBRA", cella["info"], cella.get("kj_v"), "rgba(203, 213, 225, 0.16)", "#cbd5e1", "#e2e8f0", tip_prefix="Ombra | ")
+                    if kind != "RADAR":
                         return "<div style='color: #64748b; text-align: center; font-size: 0.75rem;'>-</div>"
+
+                    kj_formatted = f"{cella['kj_v']:.{dec}f}"
+                    dist_int = int(round(cella["dist_p"]))
+                    dir_label = "Possibile Entrata"
+                    col_gold = "#fbbf24"
+                    if cella.get("vicino"):
+                        return f"<div style='background: rgba(251, 191, 36, 0.2); border: 1px solid #f59e0b; border-radius: 4px; padding: 2px 4px; text-align: center; line-height: 1.15;'><b style='color: {col_gold}; font-size: 0.64rem;'>⚡ {dist_int} punti</b><br><span style='font-size:0.64rem; color:{col_gold}; font-weight:bold;'>{dir_label}</span><br><span style='font-size:0.60rem; color:#FFFF00; font-weight:500;'>KJ: {kj_formatted}</span></div>"
+                    return f"<div style='text-align: center; color: #94a3b8; line-height: 1.15;'><span style='font-weight: bold; font-size: 0.64rem;'>{dist_int} punti</span><br><span style='font-size:0.64rem; color:{col_gold};'>{dir_label}</span><br><span style='font-size:0.60rem; color:#FFFF00; font-weight:500;'>KJ: {kj_formatted}</span></div>"
 
                 c_h1 = format_radar_cell("H1")
                 c_h4 = format_radar_cell("H4")
                 c_d1 = format_radar_cell("D1")
-                
+
                 bg_row = "#1e293b" if idx % 2 == 1 else "#0f172a"
                 html_table += f"""
                 <tr style='background: {bg_row}; border-bottom: 1px solid rgba(255,255,255,0.05);'>
@@ -2548,10 +2577,10 @@ def renderizza_schermata_radar(conto_selezionato=None):
                     <td style='padding: 2px 4px;'>{c_d1}</td>
                 </tr>
                 """
-            
+
             html_table += "</tbody></table>"
             html_output += html_table
-        
+
         st.html(html_output)
     except Exception as err:
         st.error(f"⚠️ Errore rendering Radar Trend: {err}")
@@ -2923,6 +2952,41 @@ else:
             else:
                 st.session_state.vista_sidebar = "XTRADER"
             st.rerun()
+
+        # --- PUSH LIVE POSSIBILI ENTRATE RADAR IN SIDEBAR (SOTTO XTRADER) ---
+        @st.fragment(run_every=15)
+        def renderizza_sidebar_possibili_entrate():
+            _, _, possibili_entrate = raccogli_stato_radar_trend(
+                st.session_state.get("conto_selezionato", conto_selezionato),
+                includi_pnl=False
+            )
+            if not possibili_entrate:
+                return
+
+            cards_html = ""
+            for item in possibili_entrate:
+                nome_s = item["nome"]
+                tf_s = item["tf"]
+                cards_html += (
+                    "<div style='display: flex; align-items: center; justify-content: space-between; gap: 6px; "
+                    "background: linear-gradient(135deg, rgba(245, 158, 11, 0.24) 0%, rgba(15, 23, 42, 0.96) 100%); "
+                    "border: 1.5px solid #f59e0b; border-radius: 7px; padding: 6px 10px; "
+                    "box-shadow: 0 0 10px rgba(245, 158, 11, 0.28);'>"
+                    f"<span style='color: #fde68a; font-size: 0.84rem; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;'>⚡ {nome_s}</span>"
+                    f"<span style='background: #f59e0b; color: #0f172a; font-size: 0.72rem; font-weight: 900; padding: 1px 7px; border-radius: 4px; letter-spacing: 0.4px; white-space: nowrap;'>{tf_s}</span>"
+                    "</div>"
+                )
+
+            st.html(
+                "<div style='margin-top: 8px; display: flex; flex-direction: column; gap: 6px;'>"
+                "<div style='font-size: 0.68rem; font-weight: 800; color: #fbbf24; letter-spacing: 0.8px; text-transform: uppercase; text-align: center;'>"
+                f"⚡ Possibili Entrate ({len(possibili_entrate)})"
+                "</div>"
+                f"{cards_html}"
+                "</div>"
+            )
+
+        renderizza_sidebar_possibili_entrate()
 
     ruolo = st.session_state.get("ruolo", "VIEWER")
     is_manager = (ruolo in ["MANAGER", "REGISTA"])
