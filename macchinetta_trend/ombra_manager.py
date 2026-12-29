@@ -572,6 +572,7 @@ def _ricostruisci_campagna_da_storico(
         camp["current_kj"] = eng.current_kj
         camp["core_ref_line"] = getattr(eng, "core_ref_line", "KJ")
         camp["core_ref_value"] = getattr(eng, "core_ref_value", None)
+        camp["core_candles_elapsed"] = int(getattr(eng, "core_candles_elapsed", 0) or 0)
         if last_snap:
             camp["last_candle_time"] = last_snap
         camp["storico"] = storico[-80:]
@@ -644,6 +645,7 @@ def _costruisci_campagna_ombra(
         "signal_stop_price_tk": None,
         "current_tk": tk_init,
         "current_kj": kj_init,
+        "core_candles_elapsed": 0,
         "last_candle_time": "",
         "storico": [
             f"[{ora_str}] 👤 {evento_log} {dir_clean} ({sz_clean:g}) @ {entry_clean} (Rif. Data: {data_inizio_str})"

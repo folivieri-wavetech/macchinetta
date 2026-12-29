@@ -1870,6 +1870,7 @@ def _af_state_dict(engine):
         "af_flat_candles": int(getattr(engine, "af_flat_candles", 0) or 0),
         "af_probe_active": bool(getattr(engine, "af_probe_active", False)),
         "af_entry_stop_price": getattr(engine, "af_entry_stop_price", None),
+        "core_candles_elapsed": int(getattr(engine, "core_candles_elapsed", 0) or 0),
     }
 
 
@@ -1921,6 +1922,8 @@ def _sync_engine_state_from_mem(engine, dati, stato_default="FLAT"):
     raw_af_sl = dati.get("af_entry_stop_price")
     dir_sync = engine.current_direction if getattr(engine, "current_direction", "FLAT") in ("LONG", "SHORT") else stato_corrente
     engine.af_entry_stop_price = raw_af_sl if engine._is_af_entry_stop_valid(raw_af_sl, dir_sync) else None
+    raw_cce = dati.get("core_candles_elapsed")
+    engine.core_candles_elapsed = int(raw_cce) if raw_cce is not None else (3 if (dir_sync in ("LONG", "SHORT") and pos_core) else 0)
 
 
 def processa_eventi_engine(nome, engine, events, epic, valuta, size_i, headers, dec, auto_restart, dati):
@@ -2582,6 +2585,7 @@ def processa_eventi_ombra(oid, camp, engine, events, prezzi_live, dec, tf):
     camp["signal_stop_price_tk"] = engine.signal_stop_price_tk
     camp["core_ref_line"] = getattr(engine, "core_ref_line", "KJ")
     camp["core_ref_value"] = getattr(engine, "core_ref_value", None)
+    camp["core_candles_elapsed"] = int(getattr(engine, "core_candles_elapsed", 0) or 0)
     camp["storico"] = storico[-80:]
 
     return (core_closed_ev is not None), core_close_px, rev_reason, core_pnl_eur
@@ -2713,6 +2717,8 @@ def esegui_ciclo_ombra(prezzi_live, candele_appena_chiuse):
             engine.current_kj = camp.get("current_kj")
             engine.core_ref_line = camp.get("core_ref_line", "KJ")
             engine.core_ref_value = camp.get("core_ref_value")
+            raw_cce_om = camp.get("core_candles_elapsed")
+            engine.core_candles_elapsed = int(raw_cce_om) if raw_cce_om is not None else 3
 
         changed = False
         if not engine.candles:
@@ -3598,6 +3604,7 @@ def esegui_ciclo_trend():
                         "direzione": trig_dir,
                         "posizioni_core": [pos.to_dict()],
                         "posizioni_incr": [],
+                        "core_candles_elapsed": 0,
                         "trigger_start_attivo": False,
                         "trigger_start_prezzo": None,
                         "trigger_start_direzione": None,
@@ -3689,6 +3696,7 @@ def esegui_ciclo_trend():
                     "direzione": direzione, 
                     "posizioni_core": [pos.to_dict()], 
                     "posizioni_incr": [], 
+                    "core_candles_elapsed": 0,
                     "needs_manual_start": False,
                     "comando_reset": False,
                     "msg_manuale": "",

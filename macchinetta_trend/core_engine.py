@@ -88,6 +88,7 @@ class CoreEngine:
         self.af_flat_candles = 0
         self.af_probe_active = False
         self.af_entry_stop_price = None
+        self.core_candles_elapsed = 0
 
     def reset_anti_frullo(self):
         """Azzera lo stato Anti-Frullo tornando al comportamento normale."""
@@ -157,6 +158,7 @@ class CoreEngine:
         self.core_ref_value = None
         self.af_probe_active = False
         self.af_entry_stop_price = None
+        self.core_candles_elapsed = 0
         if keep_anti_frullo:
             self.is_running = bool(self.config.get("auto_restart", False))
         else:
@@ -183,6 +185,7 @@ class CoreEngine:
         self.signal_stop_price_tk = None
         self.core_ref_line = "KJ"
         self.core_ref_value = None
+        self.core_candles_elapsed = 0
         sz_use = size_override if size_override is not None else self.config.get("size_i")
         pos = self.pm.open_core(current_price, sz_use, direction)
         print(f"START: Eseguita Core a Mercato {direction} ({sz_use}) a Prezzo={current_price}")
@@ -382,6 +385,12 @@ class CoreEngine:
         core_trailing_pips = self._get_core_trailing_pips()
         sl_core_pips, _, sig_buf_pips = self._get_stop_params_pips()
 
+        # Conteggio candele chiuse dall'apertura Core (1=barra ingresso, 2=barra neutra, >=3=incrementi attivi)
+        if self.current_direction in ("LONG", "SHORT") and self.pm.get_all_core_positions():
+            self.core_candles_elapsed = int(getattr(self, "core_candles_elapsed", 0) or 0) + 1
+        min_wait_candles = int(self.config.get("min_candles_before_increment", 2) or 0)
+        can_open_increments = (self.core_candles_elapsed > min_wait_candles)
+
         # --- CONFERMA TREND / PROMOZIONE SONDA ANTI-FRULLO ---
         if self.current_direction in ("LONG", "SHORT") and self.pm.get_all_core_positions():
             core_legs = self.pm.get_all_core_positions()
@@ -503,7 +512,7 @@ class CoreEngine:
                         self.retracement_start_price = None
 
                 # --- INGRESSI INCREMENTO LONG ---
-                if self.config.get("incrementi_attivi", True):
+                if can_open_increments and self.config.get("incrementi_attivi", True):
                     tol_pips, max_tk_dist_pips, min_dist_pips, min_body_pips = self._get_tk_increment_filters()
                     tolleranza_tk = tol_pips * pip_val
                     max_dist_tk = max_tk_dist_pips * pip_val
@@ -622,7 +631,7 @@ class CoreEngine:
                         self.retracement_start_price = None
 
                 # --- INGRESSI INCREMENTO SHORT ---
-                if self.config.get("incrementi_attivi", True):
+                if can_open_increments and self.config.get("incrementi_attivi", True):
                     tol_pips, max_tk_dist_pips, min_dist_pips, min_body_pips = self._get_tk_increment_filters()
                     tolleranza_tk = tol_pips * pip_val
                     max_dist_tk = max_tk_dist_pips * pip_val
@@ -819,6 +828,7 @@ class CoreEngine:
         events.append(rev)
         self.current_direction = "FLAT"
         self.retracement_start_price = None
+        self.core_candles_elapsed = 0
         return events
 
     def check_live_stops(self, current_price):
