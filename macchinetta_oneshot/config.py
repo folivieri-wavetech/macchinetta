@@ -99,6 +99,44 @@ DEFAULT_ONESHOT_MARKETS = [
         "eod_hour_rome": 21,
         "enabled": True,
     },
+    {
+        "epic": "IX.D.SPTRD.IBE.IP",
+        "name": "US 500 Cash",
+        "asset_class": "INDEX",
+        "currency": "EUR",
+        "fx_to_eur": 1.0,
+        "contract_size": 1.0,
+        "pip_value": 1.0,
+        "decimali": 2,
+        "min_size": 1.0,
+        "size_step": 0.1,
+        "min_stop_dist": 1.0,
+        "min_step_dist": 1.0,
+        "margin_pct": 5.0,
+        "cost_pct": 0.0135,
+        "range_start_hour_rome": 15,
+        "eod_hour_rome": 21,
+        "enabled": True,
+    },
+    {
+        "epic": "CS.D.CFEGOLD.CBE.IP",
+        "name": "Spot Gold",
+        "asset_class": "COMMODITY",
+        "currency": "EUR",
+        "fx_to_eur": 1.0,
+        "contract_size": 1.0,
+        "pip_value": 1.0,
+        "decimali": 2,
+        "min_size": 1.0,
+        "size_step": 0.1,
+        "min_stop_dist": 1.0,
+        "min_step_dist": 1.0,
+        "margin_pct": 5.0,
+        "cost_pct": 0.0252,
+        "range_start_hour_rome": 2,
+        "eod_hour_rome": 22,
+        "enabled": True,
+    },
 ]
 
 # Predisposizione strumenti FX (disabilitati di default al t=0, attivabili da tab OneShot per test/backtest).
@@ -182,7 +220,7 @@ DEFAULT_ONESHOT_FX_CATALOG = [
 ]
 
 DEFAULT_ONESHOT_CONFIG = {
-    "schema_version": 2,
+    "schema_version": 4,
     "enabled": False,                # Motore spento fino ad attivazione esplicita da Dashboard
     "execution_mode": "OMBRA_SIM",   # OMBRA_SIM (zero ordini IG) | DEMO_IG (futuro, post-test)
     "capital_eur": 35000.0,
@@ -243,7 +281,19 @@ def merge_oneshot_config(custom_cfg: dict = None) -> dict:
             cfg["max_notional_per_pos_pct"] = 150.0
         if abs(float(cfg.get("max_total_notional_pct", 500.0) or 500.0) - 300.0) < 1e-6:
             cfg["max_total_notional_pct"] = 500.0
-    cfg["schema_version"] = 2
+
+    if raw_ver < 4:
+        epics_cur = {m.get("epic") for m in cfg.get("markets", []) if isinstance(m, dict)}
+        mkts = list(cfg.get("markets", []))
+        for tpl_ep in ("IX.D.SPTRD.IBE.IP", "CS.D.CFEGOLD.CBE.IP"):
+            tpl = next((m for m in DEFAULT_ONESHOT_MARKETS if m["epic"] == tpl_ep), None)
+            if tpl and tpl_ep not in epics_cur:
+                fx_idx = next((i for i, m in enumerate(mkts) if m.get("asset_class") == "FX"), len(mkts))
+                mkts.insert(fx_idx, copy.deepcopy(tpl))
+                epics_cur.add(tpl_ep)
+        cfg["markets"] = mkts
+
+    cfg["schema_version"] = 4
     return cfg
 
 

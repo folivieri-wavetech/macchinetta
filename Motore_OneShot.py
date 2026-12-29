@@ -660,10 +660,14 @@ class OneShotRunner:
         self.state.setdefault("counters", {})["cycles"] = int(self.state["counters"].get("cycles", 0) or 0) + 1
         shared_prezzi, shared_bid_ask, ext_epics = self._read_stato_sistema()
 
-        # Alimenta quote FX condivise da stato_sistema.json a zero chiamate API
+        # Alimenta quote condivise da stato_sistema.json a zero API (senza sovrascrivere tick LS più freschi)
         for ep, mkt in market_map.items():
             ba = shared_bid_ask.get(mkt["name"])
             if isinstance(ba, dict) and ba.get("bid") and ba.get("ask"):
+                existing_q = self._latest_quotes.get(ep)
+                if existing_q and existing_q.get("source") == "LS" and (now_ms - int(existing_q.get("ts", 0))) <= 15_000:
+                    existing_q["status"] = ba.get("status")
+                    continue
                 self._latest_quotes[ep] = {
                     "bid": float(ba["bid"]),
                     "offer": float(ba["ask"]),

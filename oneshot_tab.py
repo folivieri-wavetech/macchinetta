@@ -301,7 +301,7 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                 new_min_wo = st.checkbox("Blocca se minimi IG non gestibili", value=bool(strat.get("require_min_working_dist", True)), key=f"os_minwo_{conto_selezionato}", disabled=(not is_operativo))
                 new_eod = st.checkbox("Chiusura EOD (no overnight)", value=bool(strat.get("respect_eod", True)), key=f"os_eod_{conto_selezionato}", disabled=(not is_operativo))
 
-            st.markdown("#### 🌍 Strumenti Abilitati (Indici + FX)")
+            st.markdown("#### 🌍 Strumenti Abilitati (Indici, Gold & FX)")
             updated_markets = []
             for idx_m, m in enumerate(markets):
                 mc1, mc2, mc3, mc4, mc5, mc6 = st.columns([1.6, 1.3, 0.8, 0.8, 1.0, 1.0], vertical_alignment="center")
@@ -326,7 +326,7 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                 updated_markets.append(m_new)
 
             if st.button("💾 Salva Parametri e Strumenti OneShot", key=f"os_save_cfg_{conto_selezionato}", type="primary", disabled=(not is_operativo)):
-                cfg["schema_version"] = 2
+                cfg["schema_version"] = 4
                 cfg["capital_eur"] = float(new_cap)
                 cfg["risk_per_trade_pct"] = float(new_risk)
                 cfg["max_notional_per_pos_pct"] = float(new_max_npos)
@@ -350,7 +350,7 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
             st.caption("Usa le candele orarie già presenti in locale su disco (per i cross FX utilizza subito le candele H1 storiche già scaricate in Macchinetta).")
             bt_options = [m["name"] for m in markets]
             default_bt = [m["name"] for m in markets if m.get("asset_class") == "FX" or m.get("enabled")]
-            sel_bt_names = st.multiselect("Strumenti da simulare nel Backtest", bt_options, default=default_bt[:5], key=f"os_bt_sel_{conto_selezionato}")
+            sel_bt_names = st.multiselect("Strumenti da simulare nel Backtest", bt_options, default=default_bt[:7], key=f"os_bt_sel_{conto_selezionato}")
             if st.button("🚀 Esegui Backtest su Storico Locale", key=f"os_bt_run_{conto_selezionato}", type="primary"):
                 candles_bt = {}
                 info_src = []
