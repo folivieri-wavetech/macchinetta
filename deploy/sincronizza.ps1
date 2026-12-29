@@ -5,7 +5,7 @@ param (
 Write-Host "==========================================" -ForegroundColor Cyan
 Write-Host "1. VERIFICA SINTASSI PYTHON" -ForegroundColor Cyan
 Write-Host "==========================================" -ForegroundColor Cyan
-python -m py_compile Dashboard.py Motore.py Motore_Trend.py trend_trades_manager.py trend_deals_manager.py goldfinger_tab.py goldfinger_engine.py goldrush_tab.py goldrush_engine.py goldrush_fx_tab.py goldrush_fx_engine.py modulo_chirurgico_dany_reale.py xtrader.py
+python -m py_compile Dashboard.py Motore.py Motore_Trend.py Motore_OneShot.py trend_trades_manager.py trend_deals_manager.py oneshot_deals_manager.py oneshot_tab.py goldfinger_tab.py goldfinger_engine.py goldrush_tab.py goldrush_engine.py goldrush_fx_tab.py goldrush_fx_engine.py modulo_chirurgico_dany_reale.py xtrader.py macchinetta_oneshot\__init__.py macchinetta_oneshot\config.py macchinetta_oneshot\state.py macchinetta_oneshot\orb_engine.py macchinetta_oneshot\ig_stream.py
 if ($LASTEXITCODE -ne 0) {
     Write-Host "Errore di sintassi Python. Sincronizzazione interrotta." -ForegroundColor Red
     exit 1
@@ -79,6 +79,9 @@ try {
     & $KUBECTL --kubeconfig=$KUBECONFIG cp Dashboard.py "macchinetta/${POD_DASH}:/data/Dashboard.py"
     & $KUBECTL --kubeconfig=$KUBECONFIG cp Motore.py "macchinetta/${POD_DASH}:/data/Motore.py"
     & $KUBECTL --kubeconfig=$KUBECONFIG cp Motore_Trend.py "macchinetta/${POD_DASH}:/data/Motore_Trend.py"
+    if (Test-Path "Motore_OneShot.py") {
+        & $KUBECTL --kubeconfig=$KUBECONFIG cp Motore_OneShot.py "macchinetta/${POD_DASH}:/data/Motore_OneShot.py"
+    }
     & $KUBECTL --kubeconfig=$KUBECONFIG cp trend_trades_manager.py "macchinetta/${POD_DASH}:/data/trend_trades_manager.py"
     & $KUBECTL --kubeconfig=$KUBECONFIG cp trend_deals_manager.py "macchinetta/${POD_DASH}:/data/trend_deals_manager.py"
     & $KUBECTL --kubeconfig=$KUBECONFIG cp ig_request_manager.py "macchinetta/${POD_DASH}:/data/ig_request_manager.py"
@@ -109,6 +112,19 @@ try {
     }
     if (Test-Path "XTrader.xlsx") {
         & $KUBECTL --kubeconfig=$KUBECONFIG cp "XTrader.xlsx" "macchinetta/${POD_DASH}:/data/XTrader.xlsx"
+    }
+    if (Test-Path "oneshot_deals_manager.py") {
+        & $KUBECTL --kubeconfig=$KUBECONFIG cp oneshot_deals_manager.py "macchinetta/${POD_DASH}:/data/oneshot_deals_manager.py"
+    }
+    if (Test-Path "oneshot_tab.py") {
+        & $KUBECTL --kubeconfig=$KUBECONFIG cp oneshot_tab.py "macchinetta/${POD_DASH}:/data/oneshot_tab.py"
+    }
+    if (Test-Path "macchinetta_oneshot") {
+        & $KUBECTL --kubeconfig=$KUBECONFIG exec -n macchinetta $POD_DASH -- sh -c "mkdir -p /data/macchinetta_oneshot"
+        Get-ChildItem -Path "macchinetta_oneshot" -File | ForEach-Object {
+            $fname = $_.Name
+            & $KUBECTL --kubeconfig=$KUBECONFIG cp "macchinetta_oneshot/$fname" "macchinetta/${POD_DASH}:/data/macchinetta_oneshot/$fname"
+        }
     }
     Get-ChildItem -Path "macchinetta_trend" -File | ForEach-Object {
         $fname = $_.Name
@@ -170,6 +186,7 @@ Write-Host "==========================================" -ForegroundColor Cyan
 & $KUBECTL --kubeconfig=$KUBECONFIG rollout restart deploy/macchinetta-motore-bongiolo deploy/macchinetta-motore-dany deploy/macchinetta-motore-fiordok deploy/macchinetta-motore-fiordok-reale -n macchinetta
 & $KUBECTL --kubeconfig=$KUBECONFIG rollout status deploy/macchinetta-dashboard -n macchinetta --timeout=120s
 & $KUBECTL --kubeconfig=$KUBECONFIG rollout status deploy/macchinetta-motore-dany -n macchinetta --timeout=120s
+& $KUBECTL --kubeconfig=$KUBECONFIG rollout status deploy/macchinetta-motore-fiordok -n macchinetta --timeout=120s
 
 Write-Host "`n==========================================" -ForegroundColor Cyan
 Write-Host "5. VERIFICA HEALTH CHECK" -ForegroundColor Cyan

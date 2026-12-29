@@ -31,6 +31,11 @@ except ImportError:
 from dotenv import dotenv_values
 import io
 from trend_deals_manager import get_tutti_deal_trend_account, is_deal_trend
+try:
+    from oneshot_deals_manager import get_tutti_deal_oneshot_account
+except ImportError:
+    def get_tutti_deal_oneshot_account(_account_dir=None):
+        return set()
 
 # Fix per console Windows cp1252 (permette la stampa delle emoji nelle finestre nere)
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', line_buffering=True)
@@ -39,12 +44,12 @@ sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8', line_bufferin
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 
 def filtra_posizioni_range(pos_list, epic):
-    """Filtra le posizioni per epic escludendo categoricamente qualsiasi dealId appartenente a Trend."""
-    trend_deals = get_tutti_deal_trend_account(None)
+    """Filtra le posizioni per epic escludendo categoricamente qualsiasi dealId appartenente a Trend o OneShot."""
+    excluded_deals = get_tutti_deal_trend_account(None) | get_tutti_deal_oneshot_account(None)
     return [
         p for p in pos_list
         if p.get('market', {}).get('epic') == epic
-        and str(p.get('position', {}).get('dealId', '')).strip() not in trend_deals
+        and str(p.get('position', {}).get('dealId', '')).strip() not in excluded_deals
     ]
 
 # --- EFFETTI SONORI ---

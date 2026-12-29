@@ -1,0 +1,71 @@
+"""Modulo isolato per la strategia OneShot (ORB B1 finestre orarie + estensioni future)."""
+
+from .config import (
+    DEFAULT_ONESHOT_CONFIG,
+    DEFAULT_ONESHOT_FX_CATALOG,
+    DEFAULT_ONESHOT_MARKETS,
+    eur_per_price_unit,
+    get_default_oneshot_config,
+    merge_oneshot_config,
+)
+from .ig_stream import (
+    IgLightstreamerTLCP,
+    parse_chart_hour_fields,
+    parse_tick_fields,
+    parse_tlcp_fields,
+)
+from .orb_engine import (
+    HOUR_MS,
+    OneShotEngine,
+    apply_trailing_bar,
+    compute_orb_size,
+    equity_eur,
+    is_hourly_range_hour,
+    rome_parts,
+    run_backtest_oneshot,
+    total_open_notional,
+    validate_working_order_constraints,
+)
+from .state import (
+    FILE_ONESHOT_STATE,
+    append_oneshot_journal,
+    azzera_oneshot_state,
+    carica_candele_oneshot,
+    carica_oneshot_state,
+    crea_stato_iniziale_oneshot,
+    leggi_oneshot_journal,
+    salva_candela_oneshot,
+    salva_oneshot_state,
+)
+
+__all__ = [
+    "DEFAULT_ONESHOT_CONFIG",
+    "DEFAULT_ONESHOT_FX_CATALOG",
+    "DEFAULT_ONESHOT_MARKETS",
+    "FILE_ONESHOT_STATE",
+    "HOUR_MS",
+    "IgLightstreamerTLCP",
+    "OneShotEngine",
+    "append_oneshot_journal",
+    "apply_trailing_bar",
+    "azzera_oneshot_state",
+    "carica_candele_oneshot",
+    "carica_oneshot_state",
+    "compute_orb_size",
+    "crea_stato_iniziale_oneshot",
+    "equity_eur",
+    "eur_per_price_unit",
+    "get_default_oneshot_config",
+    "is_hourly_range_hour",
+    "leggi_oneshot_journal",
+    "merge_oneshot_config",
+    "parse_chart_hour_fields",
+    "parse_tick_fields",
+    "parse_tlcp_fields",
+    "rome_parts",
+    "run_backtest_oneshot",
+    "salva_candela_oneshot",
+    "salva_oneshot_state",
+    "total_open_notional",
+    "validate_working_order_constraints",
+]

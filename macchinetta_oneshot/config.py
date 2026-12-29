@@ -1,0 +1,240 @@
+import copy
+
+# Parametri congelati t=0 derivati da ORB B1 e certificati su FIORDOK_DEMO IG Italia.
+# Modificabili liberamente in locale/Dashboard senza alcuna dipendenza esterna.
+
+DEFAULT_ONESHOT_MARKETS = [
+    {
+        "epic": "IX.D.DAX.IFMM.IP",
+        "name": "DAX 40",
+        "asset_class": "INDEX",
+        "currency": "EUR",
+        "fx_to_eur": 1.0,
+        "contract_size": 1.0,
+        "pip_value": 1.0,
+        "decimali": 1,
+        "min_size": 0.5,
+        "size_step": 0.1,
+        "min_stop_dist": 5.0,
+        "min_step_dist": 1.0,
+        "margin_pct": 5.0,
+        "cost_pct": 0.0076,
+        "range_start_hour_rome": 9,
+        "eod_hour_rome": 17,
+        "enabled": True,
+    },
+    {
+        "epic": "IX.D.CAC.IFE.IP",
+        "name": "CAC 40",
+        "asset_class": "INDEX",
+        "currency": "EUR",
+        "fx_to_eur": 1.0,
+        "contract_size": 1.0,
+        "pip_value": 1.0,
+        "decimali": 1,
+        "min_size": 1.0,
+        "size_step": 0.1,
+        "min_stop_dist": 4.0,
+        "min_step_dist": 1.0,
+        "margin_pct": 5.0,
+        "cost_pct": 0.0100,
+        "range_start_hour_rome": 9,
+        "eod_hour_rome": 17,
+        "enabled": True,
+    },
+    {
+        "epic": "IX.D.SMI.IFM.IP",
+        "name": "SMI",
+        "asset_class": "INDEX",
+        "currency": "CHF",
+        "fx_to_eur": 1.05,
+        "contract_size": 2.0,
+        "pip_value": 1.0,
+        "decimali": 1,
+        "min_size": 0.1,
+        "size_step": 0.1,
+        "min_stop_dist": 10.0,
+        "min_step_dist": 5.0,
+        "margin_pct": 10.0,
+        "cost_pct": 0.0100,
+        "range_start_hour_rome": 9,
+        "eod_hour_rome": 17,
+        "enabled": True,
+    },
+    {
+        "epic": "IX.D.IBEX.IFM.IP",
+        "name": "IBEX 35",
+        "asset_class": "INDEX",
+        "currency": "EUR",
+        "fx_to_eur": 1.0,
+        "contract_size": 2.0,
+        "pip_value": 1.0,
+        "decimali": 1,
+        "min_size": 0.5,
+        "size_step": 0.1,
+        "min_stop_dist": 10.0,
+        "min_step_dist": 1.0,
+        "margin_pct": 10.0,
+        "cost_pct": 0.0150,
+        "range_start_hour_rome": 9,
+        "eod_hour_rome": 17,
+        "enabled": True,
+    },
+    {
+        "epic": "IX.D.NASDAQ.IEB.IP",
+        "name": "Nasdaq 100",
+        "asset_class": "INDEX",
+        "currency": "USD",
+        "fx_to_eur": 0.92,
+        "contract_size": 1.0,
+        "pip_value": 1.0,
+        "decimali": 1,
+        "min_size": 0.2,
+        "size_step": 0.1,
+        "min_stop_dist": 4.0,
+        "min_step_dist": 1.0,
+        "margin_pct": 5.0,
+        "cost_pct": 0.0089,
+        "range_start_hour_rome": 15,
+        "eod_hour_rome": 21,
+        "enabled": True,
+    },
+]
+
+# Predisposizione strumenti FX (disabilitati di default al t=0, attivabili da tab OneShot per test/backtest).
+DEFAULT_ONESHOT_FX_CATALOG = [
+    {
+        "epic": "CS.D.EURUSD.MINI.IP",
+        "name": "EUR/USD",
+        "asset_class": "FX",
+        "currency": "USD",
+        "fx_to_eur": 0.92,
+        "contract_size": 1.0,
+        "pip_value": 0.0001,
+        "decimali": 5,
+        "min_size": 0.5,
+        "size_step": 0.1,
+        "min_stop_dist": 0.0004,
+        "min_step_dist": 0.0001,
+        "margin_pct": 3.33,
+        "cost_pct": 0.006,
+        "range_start_hour_rome": 8,
+        "eod_hour_rome": 21,
+        "enabled": False,
+    },
+    {
+        "epic": "CS.D.GBPUSD.MINI.IP",
+        "name": "GBP/USD",
+        "asset_class": "FX",
+        "currency": "USD",
+        "fx_to_eur": 0.92,
+        "contract_size": 1.0,
+        "pip_value": 0.0001,
+        "decimali": 5,
+        "min_size": 0.5,
+        "size_step": 0.1,
+        "min_stop_dist": 0.0005,
+        "min_step_dist": 0.0001,
+        "margin_pct": 3.33,
+        "cost_pct": 0.008,
+        "range_start_hour_rome": 8,
+        "eod_hour_rome": 21,
+        "enabled": False,
+    },
+    {
+        "epic": "CS.D.EURJPY.MINI.IP",
+        "name": "EUR/JPY",
+        "asset_class": "FX",
+        "currency": "JPY",
+        "fx_to_eur": 0.0060,
+        "contract_size": 100.0,
+        "pip_value": 0.01,
+        "decimali": 3,
+        "min_size": 0.5,
+        "size_step": 0.1,
+        "min_stop_dist": 0.05,
+        "min_step_dist": 0.01,
+        "margin_pct": 3.33,
+        "cost_pct": 0.010,
+        "range_start_hour_rome": 8,
+        "eod_hour_rome": 21,
+        "enabled": False,
+    },
+    {
+        "epic": "CS.D.GBPJPY.MINI.IP",
+        "name": "GBP/JPY",
+        "asset_class": "FX",
+        "currency": "JPY",
+        "fx_to_eur": 0.0060,
+        "contract_size": 100.0,
+        "pip_value": 0.01,
+        "decimali": 3,
+        "min_size": 0.5,
+        "size_step": 0.1,
+        "min_stop_dist": 0.06,
+        "min_step_dist": 0.01,
+        "margin_pct": 3.33,
+        "cost_pct": 0.014,
+        "range_start_hour_rome": 8,
+        "eod_hour_rome": 21,
+        "enabled": False,
+    },
+]
+
+DEFAULT_ONESHOT_CONFIG = {
+    "enabled": False,                # Motore spento fino ad attivazione esplicita da Dashboard
+    "execution_mode": "OMBRA_SIM",   # OMBRA_SIM (zero ordini IG) | DEMO_IG (futuro, post-test)
+    "capital_eur": 35000.0,
+    "compound": True,
+    "risk_per_trade_pct": 0.1,
+    "max_positions": 5,
+    "max_same_direction": 3,
+    "max_notional_per_pos_pct": 60.0,
+    "max_total_notional_pct": 300.0,
+    "size_step": 0.1,
+    "strategy": {
+        "window_mode": "hourly",
+        "stop_range_mult": 0.5,
+        "target_r": 2.0,
+        "target_mode": "r",          # "r" | "eod"
+        "trailing_enabled": True,    # TRAIL_0.5
+        "trail_activation_r": 0.5,
+        "trail_r": 0.5,
+        "require_min_working_dist": True,
+        "respect_eod": True,
+        "fresh_window_max_delay_min": 10,
+    },
+    "markets": DEFAULT_ONESHOT_MARKETS + DEFAULT_ONESHOT_FX_CATALOG,
+}
+
+
+def get_default_oneshot_config() -> dict:
+    """Restituisce una copia profonda della configurazione OneShot di default."""
+    return copy.deepcopy(DEFAULT_ONESHOT_CONFIG)
+
+
+def merge_oneshot_config(custom_cfg: dict = None) -> dict:
+    """Unisce la configurazione personalizzata ai valori di default mantenendo la compatibilità."""
+    cfg = get_default_oneshot_config()
+    if not isinstance(custom_cfg, dict):
+        return cfg
+    for k, v in custom_cfg.items():
+        if k == "strategy" and isinstance(v, dict):
+            cfg["strategy"].update(v)
+        elif k == "markets" and isinstance(v, list):
+            cfg["markets"] = copy.deepcopy(v)
+        else:
+            cfg[k] = copy.deepcopy(v)
+    return cfg
+
+
+def eur_per_price_unit(market: dict, fx_to_eur_override: float = None) -> float:
+    """
+    Valore in EUR di 1 contratto per una variazione prezzo unitaria (1.0).
+    Uniforma Indici (contract_size/pip_value = 1/1 -> 1.0, SMI/IBEX -> 2.0)
+    e FX Mini (contract_size/pip_value = 1/0.0001 o 100/0.01 = 10_000).
+    """
+    contract_size = float(market.get("contract_size", 1.0) or 1.0)
+    pip_value = float(market.get("pip_value", 1.0) or 1.0)
+    fx = float(fx_to_eur_override if fx_to_eur_override is not None else market.get("fx_to_eur", 1.0) or 1.0)
+    return (contract_size / pip_value) * fx
