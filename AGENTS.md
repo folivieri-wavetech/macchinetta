@@ -85,3 +85,16 @@ Alla ricezione di questo comando, devo:
 - **VALORI ESCLUSIVI DEL PROGETTO:**
   - **KJ (Kijun-sen)**: è **SEMPRE a 55 periodi** (`KJ55`).
   - **TK (Tenkan-sen)**: è **SEMPRE a 21 periodi** (`TK21`).
+
+---
+
+## 📶 8. Promemoria Locale PC: "Cosa devo fare con USB-WIFI?"
+Se l'utente chiede **"Cosa devo fare con USB-WIFI?"** (o segnala nuove cadute Wi-Fi su questo PC Windows):
+- **Contesto hardware noto:** **`TP-Link Wireless USB Adapter`** (`USB\VID_2357&PID_012E`, Realtek `RTL8812BU`), collegata su hub USB esterno con **Spot Sky** vicino (senza cavo Ethernet).
+- **Procedura di verifica e ripristino rapido da comunicargli subito (e controllare in sola lettura via PowerShell `Get-NetAdapter`, `Get-NetAdapterAdvancedProperty`, log `Microsoft-Windows-WLAN-AutoConfig/Operational`, `ping 192.168.0.1`):**
+  1. **Gestione dispositivi -> Schede di rete -> `TP-Link Wireless USB Adapter` -> Avanzate -> `Wireless Mode`:**
+     - Assicurarsi che **NON** sia tornata su `IEEE 802.11b/g/n` (solo 2.4 GHz, `130 Mbps`, drop `ID 8003/11004` sul router lontano).
+     - Deve stare su **`Auto`** (in modo da agganciare in **`802.11ac` / 5 GHz** sullo Spot Sky vicino, `~520 Mbps`, ping `1-2 ms`); se da `Auto` dovesse ricadere in 2.4 GHz, impostare direttamente **`IEEE 802.11a/n/ac`** (esclusivo 5 GHz) oppure eseguire da PowerShell Amministratore:
+       `Set-NetAdapterAdvancedProperty -Name "Wi-Fi" -DisplayName "Wireless Mode" -DisplayValue "IEEE 802.11a/n/ac"`
+  2. **Dopo eventuali aggiornamenti automatici Windows Update del driver (`Kernel-PnP` `Event 442`):** ricontrollare `Wireless Mode` (Windows Update può azzerare le impostazioni) o valutare **`Ripristina driver`** nella scheda Driver.
+  3. **Spot Sky e Hub USB:** staccare e riattaccare per 10 secondi lo **Spot Sky** vicino se si impalla il ponte, ed evitare altri dispositivi energivori sulla stessa multipla USB della chiavetta (verificando anche che *Sospensione selettiva USB* resti **Disabilitata**).

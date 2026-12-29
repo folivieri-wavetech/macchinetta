@@ -122,7 +122,7 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
 
     @st.fragment(run_every=15)
     def _render_fragment():
-        st.markdown("<h2 style='text-align: center; color: #38bdf8;'>🎯 Gestione OneShot — ORB B1 (Stile Ombra)</h2>", unsafe_allow_html=True)
+        st.markdown("<h2 style='text-align: center; color: #38bdf8;'>🎯 Gestione OneShot</h2>", unsafe_allow_html=True)
 
         state = carica_oneshot_state(conto_selezionato)
         cfg = state.get("config") or get_default_oneshot_config()
@@ -175,19 +175,24 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
         col_real_c = "#00E676" if pnl_real > 0 else ("#FA8072" if pnl_real < 0 else "#9CA3AF")
         col_dd_c = "#FA8072" if dd_cur < 0 else "#9CA3AF"
 
-        k1, k2, k3, k4, k5, k6 = st.columns(6)
-        with k1:
-            st.markdown(f"<div style='text-align:center;'><div style='font-size:0.74rem; color:#9CA3AF;'>💰 Equity Virtuale</div><div style='font-size:1.12rem; font-weight:700; color:#FFD700;'>{_fmt_eur(eq_live)} €</div></div>", unsafe_allow_html=True)
-        with k2:
-            st.markdown(f"<div style='text-align:center;'><div style='font-size:0.74rem; color:#9CA3AF;'>🏦 Margine (Max {max_tot_m_pct:.0f}%)</div><div style='font-size:1.12rem; font-weight:700; color:#38bdf8;'>{_fmt_eur(margine_imp)} / {_fmt_eur(margine_max)} €</div></div>", unsafe_allow_html=True)
-        with k3:
-            st.markdown(f"<div style='text-align:center;'><div style='font-size:0.74rem; color:#9CA3AF;'>💹 P/L Live</div><div style='font-size:1.12rem; font-weight:700; color:{col_live_c};'>{'+' if pnl_live > 0 else ''}{_fmt_eur(pnl_live)} €</div></div>", unsafe_allow_html=True)
-        with k4:
-            st.markdown(f"<div style='text-align:center;'><div style='font-size:0.74rem; color:#9CA3AF;'>📜 P/L Realizzato</div><div style='font-size:1.12rem; font-weight:700; color:{col_real_c};'>{'+' if pnl_real > 0 else ''}{_fmt_eur(pnl_real)} €</div></div>", unsafe_allow_html=True)
-        with k5:
-            st.markdown(f"<div style='text-align:center;'><div style='font-size:0.74rem; color:#9CA3AF;'>🎯 Trade (Aperte: {len(positions)})</div><div style='font-size:1.12rem; font-weight:700; color:#fff;'>{len(closed_pf)} ({win_rate:.1f}% win)</div></div>", unsafe_allow_html=True)
-        with k6:
-            st.markdown(f"<div style='text-align:center;'><div style='font-size:0.74rem; color:#9CA3AF;'>📉 Drawdown</div><div style='font-size:1.12rem; font-weight:700; color:{col_dd_c};'>{_fmt_eur(dd_cur)} € ({dd_pct:.2f}%)</div></div>", unsafe_allow_html=True)
+        kpi_specs = [
+            (1.00, "💰 Equity Virtuale", f"{_fmt_eur(eq_live)} €", "#FFD700"),
+            (1.45, f"🏦 Margine (Max {max_tot_m_pct:.0f}%)", f"{_fmt_eur(margine_imp)} / {_fmt_eur(margine_max)} €", "#38bdf8"),
+            (0.85, "💹 P/L Live", f"{'+' if pnl_live > 0 else ''}{_fmt_eur(pnl_live)} €", col_live_c),
+            (0.90, "📜 P/L Realizzato", f"{'+' if pnl_real > 0 else ''}{_fmt_eur(pnl_real)} €", col_real_c),
+            (1.00, f"🎯 Trade (Aperte: {len(positions)})", f"{len(closed_pf)} ({win_rate:.1f}% win)", "#fff"),
+            (1.10, "📉 Drawdown", f"{_fmt_eur(dd_cur)} € ({dd_pct:.2f}%)", col_dd_c),
+        ]
+        kpi_cols = st.columns([w for w, _, _, _ in kpi_specs])
+        for col_k, (_, lbl_k, val_k, color_k) in zip(kpi_cols, kpi_specs):
+            with col_k:
+                st.markdown(
+                    f"<div style='text-align:center;'>"
+                    f"<div style='font-size:0.72rem; color:#9CA3AF; white-space:nowrap;'>{lbl_k}</div>"
+                    f"<div style='font-size:0.90rem; font-weight:700; color:{color_k}; white-space:nowrap;'>{val_k}</div>"
+                    f"</div>",
+                    unsafe_allow_html=True,
+                )
 
         st.markdown("<hr style='margin-top:8px; margin-bottom:10px; border-top:1px solid rgba(255,255,255,0.12);'>", unsafe_allow_html=True)
 
@@ -216,7 +221,7 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                     f"Ultimo agg.: {upd_str}{feed_lbl}"
                 )
 
-            st.markdown("#### 🕒 Finestre B1 & Universo Attivo")
+            st.markdown("#### 📊 Sintesi Strumenti")
             ranges = state.get("ranges", {}) or {}
             quotes_st = state.get("quotes", {}) or {}
             rows_mkt = []
@@ -233,7 +238,6 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                 if ep in positions:
                     st_lbl = f"IN POS ({positions[ep]['direction']})"
                 rows_mkt.append({
-                    "Classe": m.get("asset_class", "INDEX"),
                     "Strumento": m["name"],
                     "EPIC IG": ep,
                     "Sessione (Roma)": f"{m['range_start_hour_rome']:02d}:00 - {m['eod_hour_rome']:02d}:00",
@@ -251,46 +255,50 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
             else:
                 st.info("Nessuno strumento abilitato al momento in Parametri & Strumenti.")
 
-            col_wo, col_pos = st.columns(2)
-            with col_wo:
-                st.markdown(f"#### ⏳ Working Orders OCO Simulati ({len(working_orders)})")
-                if not working_orders:
-                    st.info("Nessun ordine pendente simulato.")
-                else:
-                    r_wo = []
-                    for o in working_orders.values():
-                        dec_o = int(markets_by_epic.get(o.get("epic", ""), {}).get("decimali", 2))
-                        r_wo.append({
-                            "Strumento": o.get("name", ""),
-                            "Dir": o.get("direction", ""),
-                            "Size": o.get("size", 0),
-                            "Livello": f"{float(o.get('boundary', 0)):.{dec_o}f}",
-                            "SL": f"{float(o.get('stop', 0)):.{dec_o}f}",
-                            "TP": f"{float(o.get('target', 0)):.{dec_o}f}" if o.get("target") is not None else "-",
-                            "Scade": _fmt_ts_rome(o.get("expires_at")),
-                        })
-                    st.dataframe(pd.DataFrame(r_wo), use_container_width=True, hide_index=True)
+            st.markdown(f"#### ⏳ Working Orders OCO Simulati ({len(working_orders)})")
+            if not working_orders:
+                st.info("Nessun ordine pendente simulato.")
+            else:
+                r_wo = []
+                for o in working_orders.values():
+                    dec_o = int(markets_by_epic.get(o.get("epic", ""), {}).get("decimali", 2))
+                    r_wo.append({
+                        "Strumento": o.get("name", ""),
+                        "Dir": o.get("direction", ""),
+                        "Size": o.get("size", 0),
+                        "Livello": f"{float(o.get('boundary', 0)):.{dec_o}f}",
+                        "SL": f"{float(o.get('stop', 0)):.{dec_o}f}",
+                        "TP": f"{float(o.get('target', 0)):.{dec_o}f}" if o.get("target") is not None else "-",
+                        "Scade": _fmt_ts_rome(o.get("expires_at")),
+                    })
+                st.dataframe(pd.DataFrame(r_wo), use_container_width=True, hide_index=True)
 
-            with col_pos:
-                st.markdown(f"#### 📌 Posizioni OneShot Simulate ({len(positions)})")
-                if not positions:
-                    st.info("Nessuna posizione simulata aperta.")
-                else:
-                    r_pos = []
-                    for ep, p in positions.items():
-                        mkt = markets_by_epic.get(ep, {})
-                        dec_p = int(mkt.get("decimali", 2))
-                        pnl_p = _calcola_pnl_aperto_oneshot({ep: p}, markets_by_epic, quotes_st, prezzi_live)
-                        r_pos.append({
-                            "Strumento": p.get("name", ""),
-                            "Dir": p.get("direction", ""),
-                            "Size": p.get("size", 0),
-                            "Entry": f"{float(p.get('entry_fill', 0)):.{dec_p}f}",
-                            "SL": f"{float(p.get('stop', 0)):.{dec_p}f}" + (" (TRAIL)" if p.get("trail_active") else ""),
-                            "TP": f"{float(p.get('target', 0)):.{dec_p}f}" if p.get("target") is not None else "EOD",
-                            "P/L €": f"{pnl_p:+.2f}",
-                        })
-                    st.dataframe(pd.DataFrame(r_pos), use_container_width=True, hide_index=True)
+            st.markdown(f"#### 📌 Posizioni OneShot Simulate ({len(positions)})")
+            if not positions:
+                st.info("Nessuna posizione simulata aperta.")
+            else:
+                r_pos = []
+                for ep, p in positions.items():
+                    mkt = markets_by_epic.get(ep, {})
+                    dec_p = int(mkt.get("decimali", 2))
+                    pnl_p = _calcola_pnl_aperto_oneshot({ep: p}, markets_by_epic, quotes_st, prezzi_live)
+                    exit_lbl = (
+                        f"In corso (EOD {int(mkt.get('eod_hour_rome', 17)):02d}:00)"
+                        if strat.get("respect_eod", True)
+                        else "In corso"
+                    )
+                    r_pos.append({
+                        "Strumento": p.get("name", ""),
+                        "Dir": p.get("direction", ""),
+                        "Size": p.get("size", 0),
+                        "Ora Entrata": _fmt_ts_rome(p.get("entry_ts")),
+                        "Ora Uscita": exit_lbl,
+                        "Entry": f"{float(p.get('entry_fill', 0)):.{dec_p}f}",
+                        "SL": f"{float(p.get('stop', 0)):.{dec_p}f}" + (" (TRAIL)" if p.get("trail_active") else ""),
+                        "TP": f"{float(p.get('target', 0)):.{dec_p}f}" if p.get("target") is not None else "EOD",
+                        "P/L €": f"{pnl_p:+.2f}",
+                    })
+                st.dataframe(pd.DataFrame(r_pos), use_container_width=True, hide_index=True)
 
         with sub_cfg:
             st.markdown("#### ⚙️ Parametri Strategia OneShot (ORB B1 — Liberamente Ottimizzabile)")
