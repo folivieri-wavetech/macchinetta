@@ -5471,8 +5471,8 @@ else:
                 tot_pnl_inc_realizzate_attive = sum(float(det.get("pnl_inc_real_eur", 0) or 0) for det in dettagli_attive.values())
                 tot_pnl_cumulato = round(tot_pnl_storico_chiuse + tot_pnl_inc_realizzate_attive, 2)
 
-                sub_om_pf, sub_om_ins, sub_om_mod, sub_om_del, sub_om_reset = st.tabs([
-                    "💼 Pfoglio", "➕ Inserimento", "✏️ Modifica", "🗑️ Cancella", "🧨 Azzera Database"
+                sub_om_pf, sub_om_ins, sub_om_mod, sub_om_del, sub_om_reset, sub_om_hist = st.tabs([
+                    "💼 Pfoglio", "➕ Inserimento", "✏️ Modifica", "🗑️ Cancella", "🧨 Azzera Database", "📜 Storico"
                 ])
 
                 with sub_om_pf:
@@ -5806,35 +5806,6 @@ else:
                                     st.success(f"Operazione Ombra {sel_strum} ({sel_tf_lbl}) {sel_dir} @ {px_num} avviata su {conto_selezionato}{extra_m}.")
                                     st.rerun()
 
-                    # Storico Ombra Chiuse
-                    if chiuse:
-                        st.markdown("---")
-                        st.markdown(f"### 📜 Storico Operazioni Ombra Chiuse ({len(chiuse)})")
-                        righe_storico = []
-                        for c_old in chiuse:
-                            dec_o = CONFIG_STRUMENTI.get(c_old.get("nome", ""), {}).get("decimali", 2)
-                            tf_o = c_old.get("timeframe", "HOUR")
-                            tf_o_lbl = "H1" if tf_o == "HOUR" else ("H4" if tf_o == "HOUR_4" else "Daily")
-                            righe_storico.append({
-                                "Strumento": c_old.get("nome", ""),
-                                "TF": tf_o_lbl,
-                                "Dir": c_old.get("direzione", ""),
-                                "Size": c_old.get("size", 0),
-                                "Data Inizio": c_old.get("data_inizio", ""),
-                                "Data Chiusura": c_old.get("data_chiusura", ""),
-                                "Entry": f"{float(c_old.get('entry_price', 0)):.{dec_o}f}",
-                                "Close": f"{float(c_old.get('close_price', 0)):.{dec_o}f}",
-                                "Motivo": c_old.get("motivo_chiusura", ""),
-                                "P/L Core €": f"{float(c_old.get('pnl_core_eur', 0)):+.2f}",
-                                "P/L Incr €": f"{float(c_old.get('pnl_inc_eur', 0)):+.2f}",
-                                "Totale €": f"{float(c_old.get('pnl_totale_eur', 0)):+.2f}",
-                            })
-                        st.dataframe(pd.DataFrame(righe_storico), use_container_width=True, hide_index=True)
-
-                        if st.button("🗑️ Svuota Storico Ombra", key=f"om_clear_hist_{conto_selezionato}", disabled=(not is_operativo)):
-                            elimina_storico_ombra(conto_selezionato)
-                            st.rerun()
-
                 tf_mappa_om = {"H1": "HOUR", "H4": "HOUR_4", "Daily": "DAY"}
                 tf_rev_om = {"HOUR": "H1", "HOUR_4": "H4", "DAY": "Daily"}
                 oid_list_om = list(attive.keys())
@@ -6026,7 +5997,7 @@ else:
                                     st.rerun()
 
                 with sub_om_reset:
-                    st.caption(f"Azzera completamente il database Ombra di {conto_selezionato} (campagne attive, incrementi e storico). Nessun effetto su IG.")
+                    st.caption(f"Azzera solo le Campagne Ombra Attive (e relativi incrementi) di {conto_selezionato}, preservando lo Storico operazioni chiuse. Nessun effetto su IG.")
                     rst_conf_key = f"om_reset_confirm_{conto_selezionato}"
                     if not st.session_state.get(rst_conf_key, False):
                         if st.button(
@@ -6038,7 +6009,7 @@ else:
                             st.session_state[rst_conf_key] = True
                             st.rerun()
                     else:
-                        st.warning(f"⚠️ Confermi di voler azzerare tutto il database Ombra di **{conto_selezionato}**?")
+                        st.warning(f"⚠️ Confermi di voler azzerare tutte le Campagne Ombra Attive di **{conto_selezionato}**? *(Lo Storico chiuse verrà mantenuto.)*")
                         cr1, cr2, _ = st.columns([1.4, 1.0, 3.0])
                         with cr1:
                             if st.button(
@@ -6059,6 +6030,36 @@ else:
                             ):
                                 st.session_state.pop(rst_conf_key, None)
                                 st.rerun()
+
+                with sub_om_hist:
+                    st.markdown(f"#### 📜 Storico Operazioni Ombra Chiuse ({len(chiuse)})")
+                    if not chiuse:
+                        st.info("Nessuna operazione Ombra chiusa in archivio su questo conto Demo.")
+                    else:
+                        righe_storico = []
+                        for c_old in chiuse:
+                            dec_o = CONFIG_STRUMENTI.get(c_old.get("nome", ""), {}).get("decimali", 2)
+                            tf_o = c_old.get("timeframe", "HOUR")
+                            tf_o_lbl = "H1" if tf_o == "HOUR" else ("H4" if tf_o == "HOUR_4" else "Daily")
+                            righe_storico.append({
+                                "Strumento": c_old.get("nome", ""),
+                                "TF": tf_o_lbl,
+                                "Dir": c_old.get("direzione", ""),
+                                "Size": c_old.get("size", 0),
+                                "Data Inizio": c_old.get("data_inizio", ""),
+                                "Data Chiusura": c_old.get("data_chiusura", ""),
+                                "Entry": f"{float(c_old.get('entry_price', 0)):.{dec_o}f}",
+                                "Close": f"{float(c_old.get('close_price', 0)):.{dec_o}f}",
+                                "Motivo": c_old.get("motivo_chiusura", ""),
+                                "P/L Core €": f"{float(c_old.get('pnl_core_eur', 0)):+.2f}",
+                                "P/L Incr €": f"{float(c_old.get('pnl_inc_eur', 0)):+.2f}",
+                                "Totale €": f"{float(c_old.get('pnl_totale_eur', 0)):+.2f}",
+                            })
+                        st.dataframe(pd.DataFrame(righe_storico), use_container_width=True, hide_index=True)
+
+                        if st.button("🗑️ Svuota Storico Ombra", key=f"om_clear_hist_{conto_selezionato}", disabled=(not is_operativo)):
+                            elimina_storico_ombra(conto_selezionato)
+                            st.rerun()
 
             renderizza_tab_ombra()
 

@@ -852,8 +852,9 @@ def elimina_operazione_attiva_ombra(conto: str, oid: str) -> bool:
 
 
 def azzera_database_ombra(conto: str) -> bool:
-    """Azzera completamente l'intero database Ombra per il conto (sia attive che chiuse)."""
-    data = {"attive": {}, "chiuse": []}
+    """Azzera le campagne Ombra attive (e relativi incrementi) preservando lo storico delle chiuse."""
+    data = carica_ombra(conto)
+    data["attive"] = {}
     return salva_ombra(conto, data)
 
 
