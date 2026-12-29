@@ -13,7 +13,7 @@ DEFAULT_ONESHOT_MARKETS = [
         "contract_size": 1.0,
         "pip_value": 1.0,
         "decimali": 1,
-        "min_size": 0.5,
+        "min_size": 1.0,
         "size_step": 0.1,
         "min_stop_dist": 5.0,
         "min_step_dist": 1.0,
@@ -51,7 +51,7 @@ DEFAULT_ONESHOT_MARKETS = [
         "contract_size": 2.0,
         "pip_value": 1.0,
         "decimali": 1,
-        "min_size": 0.1,
+        "min_size": 1.0,
         "size_step": 0.1,
         "min_stop_dist": 10.0,
         "min_step_dist": 5.0,
@@ -70,7 +70,7 @@ DEFAULT_ONESHOT_MARKETS = [
         "contract_size": 2.0,
         "pip_value": 1.0,
         "decimali": 1,
-        "min_size": 0.5,
+        "min_size": 1.0,
         "size_step": 0.1,
         "min_stop_dist": 10.0,
         "min_step_dist": 1.0,
@@ -89,7 +89,7 @@ DEFAULT_ONESHOT_MARKETS = [
         "contract_size": 1.0,
         "pip_value": 1.0,
         "decimali": 1,
-        "min_size": 0.2,
+        "min_size": 1.0,
         "size_step": 0.1,
         "min_stop_dist": 4.0,
         "min_step_dist": 1.0,
@@ -112,7 +112,7 @@ DEFAULT_ONESHOT_FX_CATALOG = [
         "contract_size": 1.0,
         "pip_value": 0.0001,
         "decimali": 5,
-        "min_size": 0.5,
+        "min_size": 1.0,
         "size_step": 0.1,
         "min_stop_dist": 0.0004,
         "min_step_dist": 0.0001,
@@ -131,7 +131,7 @@ DEFAULT_ONESHOT_FX_CATALOG = [
         "contract_size": 1.0,
         "pip_value": 0.0001,
         "decimali": 5,
-        "min_size": 0.5,
+        "min_size": 1.0,
         "size_step": 0.1,
         "min_stop_dist": 0.0005,
         "min_step_dist": 0.0001,
@@ -150,7 +150,7 @@ DEFAULT_ONESHOT_FX_CATALOG = [
         "contract_size": 100.0,
         "pip_value": 0.01,
         "decimali": 3,
-        "min_size": 0.5,
+        "min_size": 1.0,
         "size_step": 0.1,
         "min_stop_dist": 0.05,
         "min_step_dist": 0.01,
@@ -169,7 +169,7 @@ DEFAULT_ONESHOT_FX_CATALOG = [
         "contract_size": 100.0,
         "pip_value": 0.01,
         "decimali": 3,
-        "min_size": 0.5,
+        "min_size": 1.0,
         "size_step": 0.1,
         "min_stop_dist": 0.06,
         "min_step_dist": 0.01,
@@ -182,15 +182,16 @@ DEFAULT_ONESHOT_FX_CATALOG = [
 ]
 
 DEFAULT_ONESHOT_CONFIG = {
+    "schema_version": 2,
     "enabled": False,                # Motore spento fino ad attivazione esplicita da Dashboard
     "execution_mode": "OMBRA_SIM",   # OMBRA_SIM (zero ordini IG) | DEMO_IG (futuro, post-test)
     "capital_eur": 35000.0,
     "compound": True,
-    "risk_per_trade_pct": 0.1,
+    "risk_per_trade_pct": 0.3,       # ~105 EUR su 35.000 EUR -> compatibile con minimo 1 mini su tutti gli indici
     "max_positions": 5,
     "max_same_direction": 3,
-    "max_notional_per_pos_pct": 60.0,
-    "max_total_notional_pct": 300.0,
+    "max_notional_per_pos_pct": 150.0,  # Consente 1 mini su tutti gli indici (DAX/Nasdaq/SMI/IBEX)
+    "max_total_notional_pct": 500.0,
     "size_step": 0.1,
     "strategy": {
         "window_mode": "hourly",
@@ -218,18 +219,31 @@ def merge_oneshot_config(custom_cfg: dict = None) -> dict:
     cfg = get_default_oneshot_config()
     if not isinstance(custom_cfg, dict):
         return cfg
+    raw_ver = int(custom_cfg.get("schema_version", 1) or 1)
     for k, v in custom_cfg.items():
         if k == "strategy" and isinstance(v, dict):
             cfg["strategy"].update(v)
         elif k == "markets" and isinstance(v, list):
             migrated = []
             for m in copy.deepcopy(v):
-                if isinstance(m, dict) and m.get("epic") == "CS.D.EURUSD.MINI.IP":
-                    m["epic"] = "CS.D.EURUSD.CEBM.IP"
+                if isinstance(m, dict):
+                    if m.get("epic") == "CS.D.EURUSD.MINI.IP":
+                        m["epic"] = "CS.D.EURUSD.CEBM.IP"
+                    if raw_ver < 2:
+                        m["min_size"] = max(1.0, float(m.get("min_size", 1.0) or 1.0))
                 migrated.append(m)
             cfg["markets"] = migrated
         else:
             cfg[k] = copy.deepcopy(v)
+
+    if raw_ver < 2:
+        if abs(float(cfg.get("risk_per_trade_pct", 0.3) or 0.3) - 0.1) < 1e-6:
+            cfg["risk_per_trade_pct"] = 0.3
+        if abs(float(cfg.get("max_notional_per_pos_pct", 150.0) or 150.0) - 60.0) < 1e-6:
+            cfg["max_notional_per_pos_pct"] = 150.0
+        if abs(float(cfg.get("max_total_notional_pct", 500.0) or 500.0) - 300.0) < 1e-6:
+            cfg["max_total_notional_pct"] = 500.0
+    cfg["schema_version"] = 2
     return cfg
 
 

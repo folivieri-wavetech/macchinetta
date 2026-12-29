@@ -283,14 +283,16 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                     st.dataframe(pd.DataFrame(r_pos), use_container_width=True, hide_index=True)
 
         with sub_cfg:
-            st.markdown("#### ⚙️ Parametri Strategia OneShot (t=0 ORB B1 — Liberamente Ottimizzabile)")
+            st.markdown("#### ⚙️ Parametri Strategia OneShot (ORB B1 — Liberamente Ottimizzabile)")
             p1, p2, p3, p4 = st.columns(4)
             with p1:
                 new_cap = st.number_input("Capitale Virtuale (€)", min_value=500.0, value=float(cfg.get("capital_eur", 35000.0)), step=1000.0, key=f"os_cap_{conto_selezionato}", disabled=(not is_operativo))
-                new_risk = st.number_input("Rischio per Trade (%)", min_value=0.01, max_value=5.0, value=float(cfg.get("risk_per_trade_pct", 0.1)), step=0.05, format="%.2f", key=f"os_risk_{conto_selezionato}", disabled=(not is_operativo))
+                new_risk = st.number_input("Rischio per Trade (%)", min_value=0.01, max_value=5.0, value=float(cfg.get("risk_per_trade_pct", 0.3)), step=0.05, format="%.2f", key=f"os_risk_{conto_selezionato}", disabled=(not is_operativo))
+                new_max_npos = st.number_input("Cap Nozionale/Pos (%)", min_value=10.0, max_value=1000.0, value=float(cfg.get("max_notional_per_pos_pct", 150.0)), step=10.0, format="%.0f", key=f"os_mnpos_{conto_selezionato}", disabled=(not is_operativo))
             with p2:
                 new_max_pos = st.number_input("Max Posizioni Totali", min_value=1, max_value=20, value=int(cfg.get("max_positions", 5)), step=1, key=f"os_maxp_{conto_selezionato}", disabled=(not is_operativo))
                 new_max_dir = st.number_input("Max Stessa Direzione", min_value=1, max_value=10, value=int(cfg.get("max_same_direction", 3)), step=1, key=f"os_maxd_{conto_selezionato}", disabled=(not is_operativo))
+                new_max_ntot = st.number_input("Cap Nozionale Tot (%)", min_value=50.0, max_value=2000.0, value=float(cfg.get("max_total_notional_pct", 500.0)), step=25.0, format="%.0f", key=f"os_mntot_{conto_selezionato}", disabled=(not is_operativo))
             with p3:
                 new_stop_m = st.number_input("Stop (x Range)", min_value=0.1, max_value=3.0, value=float(strat.get("stop_range_mult", 0.5)), step=0.1, format="%.2f", key=f"os_stopm_{conto_selezionato}", disabled=(not is_operativo))
                 new_tgt_r = st.number_input("Target (multiplo R)", min_value=0.5, max_value=10.0, value=float(strat.get("target_r", 2.0)), step=0.25, format="%.2f", key=f"os_tgtr_{conto_selezionato}", disabled=(not is_operativo))
@@ -302,27 +304,33 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
             st.markdown("#### 🌍 Strumenti Abilitati (Indici + FX)")
             updated_markets = []
             for idx_m, m in enumerate(markets):
-                mc1, mc2, mc3, mc4, mc5 = st.columns([1.8, 1.5, 1.0, 1.0, 1.2], vertical_alignment="center")
+                mc1, mc2, mc3, mc4, mc5, mc6 = st.columns([1.6, 1.3, 0.8, 0.8, 1.0, 1.0], vertical_alignment="center")
                 with mc1:
                     en_m = st.checkbox(f"{m['name']} ({m.get('asset_class', 'INDEX')})", value=bool(m.get("enabled", False)), key=f"os_m_en_{conto_selezionato}_{idx_m}", disabled=(not is_operativo))
                 with mc2:
-                    st.caption(f"`{m['epic']}` · min {m['min_size']} · stop >= {m['min_stop_dist']}")
+                    st.caption(f"`{m['epic']}`")
                 with mc3:
                     sh_m = st.number_input("Start h", min_value=0, max_value=22, value=int(m.get("range_start_hour_rome", 9)), step=1, key=f"os_m_sh_{conto_selezionato}_{idx_m}", disabled=(not is_operativo))
                 with mc4:
                     eh_m = st.number_input("EOD h", min_value=1, max_value=23, value=int(m.get("eod_hour_rome", 17)), step=1, key=f"os_m_eh_{conto_selezionato}_{idx_m}", disabled=(not is_operativo))
                 with mc5:
+                    minz_m = st.number_input("Min Size", min_value=0.1, max_value=50.0, value=float(m.get("min_size", 1.0)), step=0.1, format="%.1f", key=f"os_m_mz_{conto_selezionato}_{idx_m}", disabled=(not is_operativo))
+                with mc6:
                     ms_m = st.number_input("Min Stop IG", min_value=0.0, value=float(m.get("min_stop_dist", 0.0)), step=0.5 if float(m.get("pip_value", 1.0)) >= 0.01 else 0.0001, format="%.4f" if float(m.get("pip_value", 1.0)) < 0.01 else "%.1f", key=f"os_m_ms_{conto_selezionato}_{idx_m}", disabled=(not is_operativo))
                 m_new = dict(m)
                 m_new["enabled"] = bool(en_m)
                 m_new["range_start_hour_rome"] = int(sh_m)
                 m_new["eod_hour_rome"] = max(int(sh_m) + 2, int(eh_m))
+                m_new["min_size"] = float(minz_m)
                 m_new["min_stop_dist"] = float(ms_m)
                 updated_markets.append(m_new)
 
             if st.button("💾 Salva Parametri e Strumenti OneShot", key=f"os_save_cfg_{conto_selezionato}", type="primary", disabled=(not is_operativo)):
+                cfg["schema_version"] = 2
                 cfg["capital_eur"] = float(new_cap)
                 cfg["risk_per_trade_pct"] = float(new_risk)
+                cfg["max_notional_per_pos_pct"] = float(new_max_npos)
+                cfg["max_total_notional_pct"] = float(new_max_ntot)
                 cfg["max_positions"] = int(new_max_pos)
                 cfg["max_same_direction"] = int(new_max_dir)
                 cfg["strategy"]["stop_range_mult"] = float(new_stop_m)
