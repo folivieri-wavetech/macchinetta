@@ -108,3 +108,16 @@ Prima di abilitare ordini reali IG su OneShot (`DEMO_IG`, e poi `REALE`), esegui
 - **3.3 Riconoscimento OneShot in Pfoglio (`Dashboard.py`):** Integrare `is_deal_oneshot(conto, deal_id)` / `oneshot_active_deals.json` (e anagrafica `oneshot_config.json`) dentro `calcola_ruolo_posizione` e `chiudi_singola_posizione_ig` (e nella tabella `Pfoglio`), così le posizioni reali OneShot su IG siano riconosciute e chiudibili chirurgicamente (anche su EPIC diversi da `CONFIG_STRUMENTI` di Trend/Range, es. `Spot Gold ($1)` / `US 500 Cash (1$)`).
 - **3.4 Protezione Working Orders OCO per Range (`Motore.py`):** Quando coesisteranno Range + OneShot sullo stesso conto IG (specie su EPIC condivisi, es. Forex), filtrare `ordini_totali` / `pendenti` e `pulisci_mercato` in `Motore.py` escludendo gli ID dei Working Order OCO aperti da OneShot (censiti su registro persistente dedicato).
 - **3.5 Motore esecuzione `DEMO_IG` in `Motore_OneShot.py`:** Implementare invio/cancellazione `/workingorders/otc` su IG con `"forceOpen": True`, registrazione immediata in `oneshot_active_deals.json`, verifica di `min_stop_dist` reali su IG (es. `US 500 Cash` ha `minNormalStopOrLimitDistance = 2.0` punti) e riconciliazione bidirezionale con IG.
+
+---
+
+## 📅 10. Promemoria Scarico Storico IG Residuo su `FIORDOK_DEMO` (OneShot)
+- **Stato archivio 4 mesi già presente (`01/09/2026 -> 29/12/2026`, `Logs_e_Cache/candele_oneshot_bt_*_HOUR.json`):**
+  - `DAX 40` (`IX.D.DAX.IFMM.IP`): `2.015` candele H1 (`01/09 -> 29/12`).
+  - `Spot Gold` (`$1`, `CS.D.CFEGOLD.CEB.IP`): `1.911` candele H1 (`01/09 -> 29/12`).
+  - `US 500 Cash` (`1$`, `IX.D.SPTRD.IEB.IP`): `1.967` candele H1 (`01/09 -> 29/12`).
+- **Quota residua verificata su `FIORDOK_DEMO` (`29/12/2026`):** `4.108 / 10.000`, con reset automatico settimanale stimato al **`04/01/2027` ore `05:31 CET`** (`allowanceExpiry = 452.059s`).
+- **Azione proattiva richiesta dall'utente al/dopo il `04/01/2027`:**
+  - Ricordare subito all'utente che la quota dati storici IG di **`FIORDOK_DEMO`** si è azzerata a `10.000` punti e chiedere conferma (Regola 6) per scaricare in sicurezza la tranche **`Giu–Lug–Ago 2026`** (`2026-06-01 -> 2026-08-31`, ~`4.500` punti totali = `45%` quota su `DAX 40`, `Spot Gold ($1)`, `US 500 Cash (1$)`) -> raggiungendo **`7` mesi**.
+  - Settimana successiva (`~11/01/2027`): scaricare sempre **SOLO su `FIORDOK_DEMO`** **`Mar–Apr–Mag 2026`** (`~4.500` punti -> **`10` mesi**), e poi **`Gen–Feb 2026`** per completare l'anno intero.
+  - **DIVIETO ASSOLUTO:** Non toccare MAI `DANY_DEMO` o `BONGIOLO_DEMO` per scaricare `/prices`.

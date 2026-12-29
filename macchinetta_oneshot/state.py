@@ -1,8 +1,16 @@
 import copy
+import datetime
 import json
 import os
 import time
 import uuid
+
+try:
+    from zoneinfo import ZoneInfo
+
+    _TZ_ROME = ZoneInfo("Europe/Rome")
+except Exception:
+    _TZ_ROME = datetime.timezone(datetime.timedelta(hours=1))
 
 from .config import LEGACY_EUR_TO_USD_EPICS, get_default_oneshot_config, merge_oneshot_config
 
@@ -259,3 +267,100 @@ def salva_candela_oneshot(conto: str, nome: str, candle: dict, timeframe: str = 
     path = _resolve_file_path(conto, _safe_candle_filename(nome, timeframe))
     _atomic_write_json(path, filtrate)
     return filtrate
+
+
+def _parse_candle_entry(rc: dict) -> dict | None:
+    if not isinstance(rc, dict):
+        return None
+    if rc.get("ts") is not None and all(k in rc for k in ("open", "high", "low", "close")):
+        try:
+            o_p, h_p, l_p, c_p = float(rc["open"]), float(rc["high"]), float(rc["low"]), float(rc["close"])
+            if all(0 < v < 1e8 for v in (o_p, h_p, l_p, c_p)):
+                return {"ts": int(rc["ts"]), "open": o_p, "high": h_p, "low": l_p, "close": c_p}
+        except (TypeError, ValueError):
+            return None
+        return None
+
+    snap_utc = str(rc.get("snapshotTimeUTC") or "").strip()
+    snap_loc = str(rc.get("snapshotTime") or "").strip()
+    dt = None
+    if snap_utc:
+        try:
+            dt = datetime.datetime.strptime(snap_utc[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=datetime.timezone.utc)
+        except Exception:
+            dt = None
+    if dt is None and snap_loc:
+        for fmt in ("%Y/%m/%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
+            try:
+                dt = datetime.datetime.strptime(snap_loc[:19], fmt).replace(tzinfo=_TZ_ROME)
+                break
+            except Exception:
+                pass
+    if dt is None:
+        return None
+    try:
+        o_p = (float(rc["openPrice"]["bid"]) + float(rc["openPrice"]["ask"])) / 2.0
+        h_p = (float(rc["highPrice"]["bid"]) + float(rc["highPrice"]["ask"])) / 2.0
+        l_p = (float(rc["lowPrice"]["bid"]) + float(rc["lowPrice"]["ask"])) / 2.0
+        c_p = (float(rc["closePrice"]["bid"]) + float(rc["closePrice"]["ask"])) / 2.0
+        if all(0 < v < 1e8 for v in (o_p, h_p, l_p, c_p)):
+            return {"ts": int(dt.timestamp() * 1000), "open": o_p, "high": h_p, "low": l_p, "close": c_p}
+    except (KeyError, TypeError, ValueError):
+        return None
+    return None
+
+
+def carica_candele_backtest_oneshot(conto: str, nome: str, timeframe: str = "HOUR") -> tuple[list[dict], str]:
+    """Unisce archivio profondo OneShot, candele IG condivise e streaming locale (0 chiamate IG)."""
+    clean = str(nome or "").replace("/", "_").replace(" ", "_").replace("-", "_")
+    tf_u = str(timeframe or "HOUR").upper()
+    fn_bt = f"candele_oneshot_bt_{clean}_{tf_u}.json"
+    fn_std = f"candele_{clean}_{tf_u}.json"
+
+    base_dirs = []
+    for d in (
+        os.path.join(conto, "Logs_e_Cache") if conto else "",
+        conto or "",
+        "Logs_e_Cache",
+        os.path.join("..", "Logs_e_Cache"),
+        "/data/Logs_e_Cache",
+        ".",
+        "/data",
+    ):
+        if d:
+            norm = os.path.normpath(d)
+            if norm not in base_dirs:
+                base_dirs.append(norm)
+
+    merged: dict[int, dict] = {}
+    has_archive = False
+    for fname, mark_arch in ((fn_bt, True), (fn_std, False)):
+        for d in base_dirs:
+            p = os.path.join(d, fname) if d != "." else fname
+            if not os.path.exists(p):
+                continue
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    raw = json.load(f)
+                added = 0
+                for rc in (raw or []):
+                    bar = _parse_candle_entry(rc)
+                    if bar:
+                        merged[bar["ts"]] = bar
+                        added += 1
+                if mark_arch and added > 0:
+                    has_archive = True
+            except Exception:
+                pass
+
+    c_stream = carica_candele_oneshot(conto, nome, timeframe)
+    for rc in (c_stream or []):
+        bar = _parse_candle_entry(rc)
+        if bar:
+            merged[bar["ts"]] = bar
+
+    if not merged:
+        return [], "Nessuna candela locale"
+    out = [merged[k] for k in sorted(merged.keys())]
+    src = "Archivio IG + Streaming" if (has_archive and c_stream) else ("Archivio IG locale" if has_archive else ("Streaming OneShot locale" if c_stream else "Storico locale"))
+    return out, f"{src} ({len(out)} H1)"

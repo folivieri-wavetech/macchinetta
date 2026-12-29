@@ -7,7 +7,7 @@ import pandas as pd
 import streamlit as st
 
 from macchinetta_oneshot import (
-    carica_candele_oneshot,
+    carica_candele_backtest_oneshot,
     carica_oneshot_state,
     equity_eur,
     eur_per_price_unit,
@@ -58,43 +58,8 @@ def _leggi_stato_live_quotes(conto: str) -> tuple[dict, dict]:
 
 
 def _carica_candele_per_backtest(conto: str, market: dict) -> tuple[list[dict], str]:
-    """
-    Carica candele orarie H1 locali a ZERO chiamate IG:
-    - prima da candele_oneshot_<nome>_HOUR.json (accumulate via Lightstreamer),
-    - fallback per FX/esistenti da <conto>/candele_<nome>_HOUR.json.
-    """
-    nome = market["name"]
-    c_os = carica_candele_oneshot(conto, nome, "HOUR")
-    if c_os:
-        return c_os, "Streaming OneShot locale"
-
-    clean = str(nome).replace("/", "_").replace(" ", "_")
-    for p in (
-        os.path.join(conto, f"candele_{clean}_HOUR.json") if conto else f"candele_{clean}_HOUR.json",
-        f"candele_{clean}_HOUR.json",
-    ):
-        if os.path.exists(p):
-            try:
-                with open(p, "r", encoding="utf-8") as f:
-                    raw = json.load(f)
-                out = []
-                for rc in (raw or []):
-                    snap = str(rc.get("snapshotTime", ""))
-                    if not snap:
-                        continue
-                    dt = datetime.datetime.strptime(snap[:19], "%Y/%m/%d %H:%M:%S").replace(tzinfo=_TZ_ROME)
-                    o_p = (float(rc["openPrice"]["bid"]) + float(rc["openPrice"]["ask"])) / 2.0
-                    h_p = (float(rc["highPrice"]["bid"]) + float(rc["highPrice"]["ask"])) / 2.0
-                    l_p = (float(rc["lowPrice"]["bid"]) + float(rc["lowPrice"]["ask"])) / 2.0
-                    c_p = (float(rc["closePrice"]["bid"]) + float(rc["closePrice"]["ask"])) / 2.0
-                    if all(0 < v < 1e8 for v in (o_p, h_p, l_p, c_p)):
-                        out.append({"ts": int(dt.timestamp() * 1000), "open": o_p, "high": h_p, "low": l_p, "close": c_p})
-                if out:
-                    out.sort(key=lambda x: x["ts"])
-                    return out, f"Storico locale ({len(out)} H1)"
-            except Exception:
-                pass
-    return [], "Nessuna candela locale"
+    """Carica e fonde archivio IG locale, storico condiviso e streaming OneShot a 0 chiamate IG."""
+    return carica_candele_backtest_oneshot(conto, market["name"], "HOUR")
 
 
 def _fx_rates_from_local(quotes_state: dict, prezzi_live: dict) -> dict[str, float]:

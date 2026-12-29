@@ -11,9 +11,11 @@ if ROOT_DIR not in sys.path:
 from Motore_OneShot import OneShotRunner
 from macchinetta_oneshot import (
     OneShotEngine,
+    carica_candele_backtest_oneshot,
     carica_oneshot_state,
     get_default_oneshot_config,
     merge_oneshot_config,
+    salva_candela_oneshot,
     validate_working_order_constraints,
 )
 
@@ -105,6 +107,41 @@ class TestOneShotUsdMigration(unittest.TestCase):
         runner.step_cycle(now_ms=1798580000000)
         self.assertNotIn("CS.D.CFEGOLD.CEB.IP", runner._latest_quotes)
         self.assertNotIn("IX.D.SPTRD.IEB.IP", runner._latest_quotes)
+
+    def test_backtest_loader_merges_deep_archive_and_streaming(self):
+        tmp = tempfile.mkdtemp()
+        arch_dir = os.path.join(tmp, "Logs_e_Cache")
+        os.makedirs(arch_dir, exist_ok=True)
+        bt_bars = [
+            {
+                "snapshotTime": "2026/10/01 09:00:00",
+                "snapshotTimeUTC": "2026-10-01T07:00:00",
+                "openPrice": {"bid": 24000.0, "ask": 24002.0},
+                "highPrice": {"bid": 24050.0, "ask": 24052.0},
+                "lowPrice": {"bid": 23980.0, "ask": 23982.0},
+                "closePrice": {"bid": 24030.0, "ask": 24032.0},
+            }
+        ]
+        with open(os.path.join(arch_dir, "candele_oneshot_bt_DAX_40_HOUR.json"), "w", encoding="utf-8") as f:
+            json.dump(bt_bars, f)
+
+        # Streaming bar later in time must be merged instead of masking archive
+        salva_candela_oneshot(
+            tmp,
+            "DAX 40",
+            {"ts": 1798578000000, "open": 26488.0, "high": 26495.0, "low": 26480.0, "close": 26483.0},
+            "HOUR",
+        )
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(tmp)
+            bars, lbl = carica_candele_backtest_oneshot(tmp, "DAX 40", "HOUR")
+        finally:
+            os.chdir(old_cwd)
+        self.assertEqual(len(bars), 2)
+        self.assertEqual(bars[0]["ts"], 1790838000000)
+        self.assertEqual(bars[1]["ts"], 1798578000000)
+        self.assertIn("Archivio IG + Streaming", lbl)
 
 
 if __name__ == "__main__":
