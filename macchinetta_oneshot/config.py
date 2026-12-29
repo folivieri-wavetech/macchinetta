@@ -104,7 +104,7 @@ DEFAULT_ONESHOT_MARKETS = [
 # Predisposizione strumenti FX (disabilitati di default al t=0, attivabili da tab OneShot per test/backtest).
 DEFAULT_ONESHOT_FX_CATALOG = [
     {
-        "epic": "CS.D.EURUSD.MINI.IP",
+        "epic": "CS.D.EURUSD.CEBM.IP",
         "name": "EUR/USD",
         "asset_class": "FX",
         "currency": "USD",
@@ -222,7 +222,12 @@ def merge_oneshot_config(custom_cfg: dict = None) -> dict:
         if k == "strategy" and isinstance(v, dict):
             cfg["strategy"].update(v)
         elif k == "markets" and isinstance(v, list):
-            cfg["markets"] = copy.deepcopy(v)
+            migrated = []
+            for m in copy.deepcopy(v):
+                if isinstance(m, dict) and m.get("epic") == "CS.D.EURUSD.MINI.IP":
+                    m["epic"] = "CS.D.EURUSD.CEBM.IP"
+                migrated.append(m)
+            cfg["markets"] = migrated
         else:
             cfg[k] = copy.deepcopy(v)
     return cfg

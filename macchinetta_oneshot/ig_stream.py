@@ -231,39 +231,45 @@ class IgLightstreamerTLCP:
         if not epics:
             return True
         self._subs = {}
-        specs = [
-            (1, "DISTINCT", [f"CHART:{ep}:TICK" for ep in epics], ["BID", "OFR", "UTM"], "tick"),
-            (2, "MERGE", [f"CHART:{ep}:HOUR" for ep in epics], ["BID_OPEN", "BID_HIGH", "BID_LOW", "BID_CLOSE", "CONS_END", "UTM"], "hour"),
-        ]
-        for sub_id, mode, items, fields, kind in specs:
-            self._req_seq += 1
-            self._subs[sub_id] = {
-                "kind": kind,
-                "epics": list(epics),
-                "fields": list(fields),
-                "cache": {},
-            }
-            payload = {
-                "LS_session": sid,
-                "LS_reqId": str(self._req_seq),
-                "LS_op": "add",
-                "LS_subId": str(sub_id),
-                "LS_mode": mode,
-                "LS_group": " ".join(items),
-                "LS_schema": " ".join(fields),
-                "LS_snapshot": "true",
-            }
-            r = requests.post(
-                f"{ctrl_base}/lightstreamer/control.txt?LS_protocol=TLCP-2.1.0",
-                data=payload,
-                headers=self._headers(),
-                timeout=10,
-            )
-            txt = (r.text or "").strip() if r is not None else ""
-            if r is None or r.status_code != 200 or "REQERR" in txt:
-                self.logger_fn(f"⚠️ Lightstreamer control add {kind} rifiutato ({getattr(r, 'status_code', None)}): {txt[:160]}")
-                return False
-        return True
+        ok_count = 0
+        next_sub = 1
+        for ep in epics:
+            for kind, mode, item, fields in (
+                ("tick", "DISTINCT", f"CHART:{ep}:TICK", ["BID", "OFR", "UTM"]),
+                ("hour", "MERGE", f"CHART:{ep}:HOUR", ["BID_OPEN", "BID_HIGH", "BID_LOW", "BID_CLOSE", "CONS_END", "UTM"]),
+            ):
+                sub_id = next_sub
+                next_sub += 1
+                self._req_seq += 1
+                self._subs[sub_id] = {
+                    "kind": kind,
+                    "epics": [ep],
+                    "fields": list(fields),
+                    "cache": {},
+                }
+                payload = {
+                    "LS_session": sid,
+                    "LS_reqId": str(self._req_seq),
+                    "LS_op": "add",
+                    "LS_subId": str(sub_id),
+                    "LS_mode": mode,
+                    "LS_group": item,
+                    "LS_schema": " ".join(fields),
+                    "LS_snapshot": "true",
+                }
+                r = requests.post(
+                    f"{ctrl_base}/lightstreamer/control.txt?LS_protocol=TLCP-2.1.0",
+                    data=payload,
+                    headers=self._headers(),
+                    timeout=10,
+                )
+                txt = (r.text or "").strip() if r is not None else ""
+                if r is None or r.status_code != 200 or "REQERR" in txt:
+                    self._subs.pop(sub_id, None)
+                    self.logger_fn(f"⚠️ Lightstreamer {ep} ({kind}) rifiutato ({getattr(r, 'status_code', None)}): {txt[:120]}")
+                else:
+                    ok_count += 1
+        return ok_count > 0
 
     def _handle_line(self, line: str) -> str | None:
         if not line:

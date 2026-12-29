@@ -38,7 +38,7 @@ FILE_STATO_SISTEMA = "stato_sistema.json"
 FILE_LEDGER = ".ig_rate_limit_ledger.json"
 
 FX_CONVERSION_EPICS = {
-    "EUR/USD": "CS.D.EURUSD.MINI.IP",
+    "EUR/USD": "CS.D.EURUSD.CEBM.IP",
     "EUR/CHF": "CS.D.EURCHF.MINI.IP",
     "EUR/JPY": "CS.D.EURJPY.MINI.IP",
     "EUR/GBP": "CS.D.EURGBP.MINI.IP",
