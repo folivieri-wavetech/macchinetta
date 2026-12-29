@@ -26,7 +26,7 @@ def rome_parts(ts_ms: float) -> tuple[str, int]:
 
 def equity_eur(state: dict) -> float:
     """Restituisce l'equity virtuale OneShot (capitale iniziale + P/L realizzato)."""
-    return float(state.get("capital_eur", 20000.0) or 20000.0) + float(state.get("realised_pnl_eur", 0.0) or 0.0)
+    return float(state.get("capital_eur", 15000.0) or 15000.0) + float(state.get("realised_pnl_eur", 0.0) or 0.0)
 
 
 def update_peak(state: dict) -> None:
@@ -83,7 +83,7 @@ def compute_orb_size(
     margin_pct = float(market.get("margin_pct", 5.0) or 5.0)
     margin_per_contract = notional_per_contract * (margin_pct / 100.0)
 
-    risk_pct = float(config.get("risk_per_trade_pct", 0.5) or 0.5)
+    risk_pct = float(config.get("risk_per_trade_pct", 0.75) or 0.75)
     max_tot_margin_pct = float(config.get("max_total_margin_pct", 70.0) or 70.0)
     max_pos_margin_pct = float(config.get("max_margin_per_pos_pct", 35.0) or 35.0)
 
@@ -448,7 +448,7 @@ class OneShotEngine:
 
         width = float(rng["high"]) - float(rng["low"])
         stop_distance = stop_mult * width
-        equity = equity_eur(self.state) if self.config.get("compound", True) else float(self.state.get("capital_eur", 20000.0))
+        equity = equity_eur(self.state) if self.config.get("compound", True) else float(self.state.get("capital_eur", 15000.0))
         used_margin = total_open_margin(self.state, self._market_map(include_disabled=True))
 
         placed = 0
@@ -767,7 +767,7 @@ class OneShotEngine:
                     "reason": "oco_opposite_filled",
                 })
 
-        equity = equity_eur(self.state) if self.config.get("compound", True) else float(self.state.get("capital_eur", 20000.0))
+        equity = equity_eur(self.state) if self.config.get("compound", True) else float(self.state.get("capital_eur", 15000.0))
         order_margin = order.get("margin_eur")
         if order_margin is None:
             m_pct = float(market.get("margin_pct", 5.0) or 5.0)

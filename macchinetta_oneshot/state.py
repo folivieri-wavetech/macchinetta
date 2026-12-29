@@ -57,7 +57,7 @@ def _atomic_write_json(path: str, data: dict | list) -> bool:
 def crea_stato_iniziale_oneshot(config: dict = None) -> dict:
     """Crea la struttura iniziale isolata di OneShot (stile Ombra)."""
     cfg = merge_oneshot_config(config)
-    cap = float(cfg.get("capital_eur", 20000.0) or 20000.0)
+    cap = float(cfg.get("capital_eur", 15000.0) or 15000.0)
     return {
         "mode": cfg.get("execution_mode", "OMBRA_SIM"),
         "config": cfg,
@@ -103,8 +103,8 @@ def carica_oneshot_state(conto: str = None) -> dict:
                 merged[k] = raw[k]
         merged["config"] = merge_oneshot_config(raw.get("config"))
         raw_ver = int((raw.get("config") or {}).get("schema_version", 1) or 1)
-        if raw_ver < 6:
-            new_cap = float(merged["config"].get("capital_eur", 20000.0) or 20000.0)
+        if raw_ver < 7:
+            new_cap = float(merged["config"].get("capital_eur", 15000.0) or 15000.0)
             merged["capital_eur"] = new_cap
             realised = float(merged.get("realised_pnl_eur", 0.0) or 0.0)
             merged["peak_equity_eur"] = round(new_cap + max(0.0, realised), 2)

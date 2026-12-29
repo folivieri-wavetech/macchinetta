@@ -231,12 +231,12 @@ DEFAULT_ONESHOT_FX_CATALOG = [
 ]
 
 DEFAULT_ONESHOT_CONFIG = {
-    "schema_version": 6,
+    "schema_version": 7,
     "enabled": False,                # Motore spento fino ad attivazione esplicita da Dashboard
     "execution_mode": "OMBRA_SIM",   # OMBRA_SIM (zero ordini IG) | DEMO_IG (futuro, post-test)
-    "capital_eur": 20000.0,
+    "capital_eur": 15000.0,
     "compound": True,
-    "risk_per_trade_pct": 0.5,       # ~100 EUR su 20.000 EUR
+    "risk_per_trade_pct": 0.75,      # ~112.50 EUR su 15.000 EUR
     "max_positions": 5,
     "max_same_direction": 3,
     "max_margin_per_pos_pct": 35.0,  # Cap sicurezza margine IG per singola posizione (7.000 EUR su 20k)
@@ -285,9 +285,9 @@ def merge_oneshot_config(custom_cfg: dict = None) -> dict:
         else:
             cfg[k] = copy.deepcopy(v)
 
-    if raw_ver < 6:
-        cfg["capital_eur"] = 20000.0
-        cfg["risk_per_trade_pct"] = 0.5
+    if raw_ver < 7:
+        cfg["capital_eur"] = 15000.0
+        cfg["risk_per_trade_pct"] = 0.75
         cfg["max_margin_per_pos_pct"] = 35.0
         cfg["max_total_margin_pct"] = 70.0
         epics_cur = {m.get("epic") for m in cfg.get("markets", []) if isinstance(m, dict)}
@@ -309,7 +309,7 @@ def merge_oneshot_config(custom_cfg: dict = None) -> dict:
             m["max_size"] = 0.0
         cfg["markets"] = mkts
 
-    cfg["schema_version"] = 6
+    cfg["schema_version"] = 7
     return cfg
 
 

@@ -157,7 +157,7 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
         closed_all = state.get("closed", []) or []
         closed_pf = [c for c in closed_all if isinstance(c, dict) and not c.get("escluso_pfoglio")]
 
-        cap_init = float(state.get("capital_eur", cfg.get("capital_eur", 20000.0)) or 20000.0)
+        cap_init = float(state.get("capital_eur", cfg.get("capital_eur", 15000.0)) or 15000.0)
         pnl_real = round(sum(float(c.get("pnl_eur", 0.0) or 0.0) for c in closed_pf), 2)
         pnl_live = _calcola_pnl_aperto_oneshot(positions, markets_by_epic, state.get("quotes", {}), prezzi_live)
         eq_live = round(cap_init + pnl_real + pnl_live, 2)
@@ -296,8 +296,8 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
             st.markdown("#### ⚙️ Parametri Strategia OneShot (ORB B1 — Liberamente Ottimizzabile)")
             p1, p2, p3, p4 = st.columns(4)
             with p1:
-                new_cap = st.number_input("Capitale Virtuale (€)", min_value=500.0, value=float(cfg.get("capital_eur", 20000.0)), step=1000.0, key=f"os_cap_{conto_selezionato}", disabled=(not is_operativo))
-                new_risk = st.number_input("Rischio per Trade (%)", min_value=0.01, max_value=5.0, value=float(cfg.get("risk_per_trade_pct", 0.5)), step=0.05, format="%.2f", key=f"os_risk_{conto_selezionato}", disabled=(not is_operativo))
+                new_cap = st.number_input("Capitale Virtuale (€)", min_value=500.0, value=float(cfg.get("capital_eur", 15000.0)), step=1000.0, key=f"os_cap_{conto_selezionato}", disabled=(not is_operativo))
+                new_risk = st.number_input("Rischio per Trade (%)", min_value=0.01, max_value=5.0, value=float(cfg.get("risk_per_trade_pct", 0.75)), step=0.05, format="%.2f", key=f"os_risk_{conto_selezionato}", disabled=(not is_operativo))
                 new_max_mtot = st.number_input("Max Margine Totale (%)", min_value=10.0, max_value=100.0, value=float(cfg.get("max_total_margin_pct", 70.0)), step=5.0, format="%.0f", key=f"os_mmtot_{conto_selezionato}", disabled=(not is_operativo))
             with p2:
                 new_max_pos = st.number_input("Max Posizioni Totali", min_value=1, max_value=20, value=int(cfg.get("max_positions", 5)), step=1, key=f"os_maxp_{conto_selezionato}", disabled=(not is_operativo))
@@ -339,7 +339,7 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                 updated_markets.append(m_new)
 
             if st.button("💾 Salva Parametri e Strumenti OneShot", key=f"os_save_cfg_{conto_selezionato}", type="primary", disabled=(not is_operativo)):
-                cfg["schema_version"] = 6
+                cfg["schema_version"] = 7
                 cfg["capital_eur"] = float(new_cap)
                 cfg["risk_per_trade_pct"] = float(new_risk)
                 cfg["max_total_margin_pct"] = float(new_max_mtot)
