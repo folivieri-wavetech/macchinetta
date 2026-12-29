@@ -14,6 +14,7 @@ DEFAULT_ONESHOT_MARKETS = [
         "pip_value": 1.0,
         "decimali": 1,
         "min_size": 1.0,
+        "max_size": 0.0,
         "size_step": 0.1,
         "min_stop_dist": 5.0,
         "min_step_dist": 1.0,
@@ -33,6 +34,7 @@ DEFAULT_ONESHOT_MARKETS = [
         "pip_value": 1.0,
         "decimali": 1,
         "min_size": 1.0,
+        "max_size": 0.0,
         "size_step": 0.1,
         "min_stop_dist": 4.0,
         "min_step_dist": 1.0,
@@ -40,7 +42,7 @@ DEFAULT_ONESHOT_MARKETS = [
         "cost_pct": 0.0100,
         "range_start_hour_rome": 9,
         "eod_hour_rome": 17,
-        "enabled": True,
+        "enabled": False,
     },
     {
         "epic": "IX.D.SMI.IFM.IP",
@@ -52,6 +54,7 @@ DEFAULT_ONESHOT_MARKETS = [
         "pip_value": 1.0,
         "decimali": 1,
         "min_size": 1.0,
+        "max_size": 0.0,
         "size_step": 0.1,
         "min_stop_dist": 10.0,
         "min_step_dist": 5.0,
@@ -59,7 +62,7 @@ DEFAULT_ONESHOT_MARKETS = [
         "cost_pct": 0.0100,
         "range_start_hour_rome": 9,
         "eod_hour_rome": 17,
-        "enabled": True,
+        "enabled": False,
     },
     {
         "epic": "IX.D.IBEX.IFM.IP",
@@ -71,6 +74,7 @@ DEFAULT_ONESHOT_MARKETS = [
         "pip_value": 1.0,
         "decimali": 1,
         "min_size": 1.0,
+        "max_size": 0.0,
         "size_step": 0.1,
         "min_stop_dist": 10.0,
         "min_step_dist": 1.0,
@@ -78,7 +82,7 @@ DEFAULT_ONESHOT_MARKETS = [
         "cost_pct": 0.0150,
         "range_start_hour_rome": 9,
         "eod_hour_rome": 17,
-        "enabled": True,
+        "enabled": False,
     },
     {
         "epic": "IX.D.NASDAQ.IEB.IP",
@@ -90,6 +94,7 @@ DEFAULT_ONESHOT_MARKETS = [
         "pip_value": 1.0,
         "decimali": 1,
         "min_size": 1.0,
+        "max_size": 0.0,
         "size_step": 0.1,
         "min_stop_dist": 4.0,
         "min_step_dist": 1.0,
@@ -97,7 +102,7 @@ DEFAULT_ONESHOT_MARKETS = [
         "cost_pct": 0.0089,
         "range_start_hour_rome": 15,
         "eod_hour_rome": 21,
-        "enabled": True,
+        "enabled": False,
     },
     {
         "epic": "IX.D.SPTRD.IBE.IP",
@@ -108,7 +113,8 @@ DEFAULT_ONESHOT_MARKETS = [
         "contract_size": 1.0,
         "pip_value": 1.0,
         "decimali": 2,
-        "min_size": 1.0,
+        "min_size": 5.0,
+        "max_size": 0.0,
         "size_step": 0.1,
         "min_stop_dist": 1.0,
         "min_step_dist": 1.0,
@@ -127,7 +133,8 @@ DEFAULT_ONESHOT_MARKETS = [
         "contract_size": 1.0,
         "pip_value": 1.0,
         "decimali": 2,
-        "min_size": 1.0,
+        "min_size": 5.0,
+        "max_size": 0.0,
         "size_step": 0.1,
         "min_stop_dist": 1.0,
         "min_step_dist": 1.0,
@@ -151,6 +158,7 @@ DEFAULT_ONESHOT_FX_CATALOG = [
         "pip_value": 0.0001,
         "decimali": 5,
         "min_size": 1.0,
+        "max_size": 0.0,
         "size_step": 0.1,
         "min_stop_dist": 0.0004,
         "min_step_dist": 0.0001,
@@ -170,6 +178,7 @@ DEFAULT_ONESHOT_FX_CATALOG = [
         "pip_value": 0.0001,
         "decimali": 5,
         "min_size": 1.0,
+        "max_size": 0.0,
         "size_step": 0.1,
         "min_stop_dist": 0.0005,
         "min_step_dist": 0.0001,
@@ -189,6 +198,7 @@ DEFAULT_ONESHOT_FX_CATALOG = [
         "pip_value": 0.01,
         "decimali": 3,
         "min_size": 1.0,
+        "max_size": 0.0,
         "size_step": 0.1,
         "min_stop_dist": 0.05,
         "min_step_dist": 0.01,
@@ -208,6 +218,7 @@ DEFAULT_ONESHOT_FX_CATALOG = [
         "pip_value": 0.01,
         "decimali": 3,
         "min_size": 1.0,
+        "max_size": 0.0,
         "size_step": 0.1,
         "min_stop_dist": 0.06,
         "min_step_dist": 0.01,
@@ -220,16 +231,16 @@ DEFAULT_ONESHOT_FX_CATALOG = [
 ]
 
 DEFAULT_ONESHOT_CONFIG = {
-    "schema_version": 4,
+    "schema_version": 6,
     "enabled": False,                # Motore spento fino ad attivazione esplicita da Dashboard
     "execution_mode": "OMBRA_SIM",   # OMBRA_SIM (zero ordini IG) | DEMO_IG (futuro, post-test)
-    "capital_eur": 35000.0,
+    "capital_eur": 20000.0,
     "compound": True,
-    "risk_per_trade_pct": 0.3,       # ~105 EUR su 35.000 EUR -> compatibile con minimo 1 mini su tutti gli indici
+    "risk_per_trade_pct": 0.5,       # ~100 EUR su 20.000 EUR
     "max_positions": 5,
     "max_same_direction": 3,
-    "max_notional_per_pos_pct": 150.0,  # Consente 1 mini su tutti gli indici (DAX/Nasdaq/SMI/IBEX)
-    "max_total_notional_pct": 500.0,
+    "max_margin_per_pos_pct": 35.0,  # Cap sicurezza margine IG per singola posizione (7.000 EUR su 20k)
+    "max_total_margin_pct": 70.0,    # Massimo capitale impegnato a margine complessivo (14.000 EUR su 20k)
     "size_step": 0.1,
     "strategy": {
         "window_mode": "hourly",
@@ -274,15 +285,11 @@ def merge_oneshot_config(custom_cfg: dict = None) -> dict:
         else:
             cfg[k] = copy.deepcopy(v)
 
-    if raw_ver < 2:
-        if abs(float(cfg.get("risk_per_trade_pct", 0.3) or 0.3) - 0.1) < 1e-6:
-            cfg["risk_per_trade_pct"] = 0.3
-        if abs(float(cfg.get("max_notional_per_pos_pct", 150.0) or 150.0) - 60.0) < 1e-6:
-            cfg["max_notional_per_pos_pct"] = 150.0
-        if abs(float(cfg.get("max_total_notional_pct", 500.0) or 500.0) - 300.0) < 1e-6:
-            cfg["max_total_notional_pct"] = 500.0
-
-    if raw_ver < 4:
+    if raw_ver < 6:
+        cfg["capital_eur"] = 20000.0
+        cfg["risk_per_trade_pct"] = 0.5
+        cfg["max_margin_per_pos_pct"] = 35.0
+        cfg["max_total_margin_pct"] = 70.0
         epics_cur = {m.get("epic") for m in cfg.get("markets", []) if isinstance(m, dict)}
         mkts = list(cfg.get("markets", []))
         for tpl_ep in ("IX.D.SPTRD.IBE.IP", "CS.D.CFEGOLD.CBE.IP"):
@@ -291,9 +298,18 @@ def merge_oneshot_config(custom_cfg: dict = None) -> dict:
                 fx_idx = next((i for i, m in enumerate(mkts) if m.get("asset_class") == "FX"), len(mkts))
                 mkts.insert(fx_idx, copy.deepcopy(tpl))
                 epics_cur.add(tpl_ep)
+        active_3 = {"IX.D.DAX.IFMM.IP", "IX.D.SPTRD.IBE.IP", "CS.D.CFEGOLD.CBE.IP"}
+        min_5_epics = {"IX.D.SPTRD.IBE.IP", "CS.D.CFEGOLD.CBE.IP"}
+        for m in mkts:
+            if not isinstance(m, dict):
+                continue
+            ep = m.get("epic")
+            m["enabled"] = (ep in active_3)
+            m["min_size"] = 5.0 if ep in min_5_epics else 1.0
+            m["max_size"] = 0.0
         cfg["markets"] = mkts
 
-    cfg["schema_version"] = 4
+    cfg["schema_version"] = 6
     return cfg
 
 

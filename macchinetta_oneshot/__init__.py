@@ -23,6 +23,7 @@ from .orb_engine import (
     is_hourly_range_hour,
     rome_parts,
     run_backtest_oneshot,
+    total_open_margin,
     total_open_notional,
     validate_working_order_constraints,
 )
@@ -66,6 +67,7 @@ __all__ = [
     "run_backtest_oneshot",
     "salva_candela_oneshot",
     "salva_oneshot_state",
+    "total_open_margin",
     "total_open_notional",
     "validate_working_order_constraints",
 ]

@@ -1874,6 +1874,33 @@ def _af_state_dict(engine):
     }
 
 
+def _riallinea_engine_da_candele(engine, candele_locali, is_candle_just_closed=False):
+    """Riallinea storico candele, TK21/KJ55 in RAM e riferimento Core (KJ/TK) al timeframe corrente."""
+    if not candele_locali:
+        if engine.current_direction not in ("LONG", "SHORT") or not engine.pm.get_all_core_positions():
+            engine.core_ref_line = "KJ"
+            engine.core_ref_value = None
+        return engine.current_tk, engine.current_kj
+    subset = candele_locali[:-1] if (is_candle_just_closed and len(candele_locali) > 1) else candele_locali
+    storic_candles = _raw_candele_to_objs(subset[-100:])
+    if storic_candles:
+        engine.seed_history(storic_candles)
+        tk_calc = engine._calculate_donchian(engine.config.get("tk_periods", 21))
+        kj_calc = engine._calculate_donchian(engine.config.get("kj_periods", 55))
+        if tk_calc is not None:
+            engine.current_tk = tk_calc
+        if kj_calc is not None:
+            engine.current_kj = kj_calc
+    if engine.current_direction in ("LONG", "SHORT") and engine.pm.get_all_core_positions():
+        ref_l, ref_v = engine._get_core_reference()
+        engine.core_ref_line = ref_l
+        engine.core_ref_value = ref_v
+    else:
+        engine.core_ref_line = "KJ"
+        engine.core_ref_value = None
+    return engine.current_tk, engine.current_kj
+
+
 def _sync_engine_state_from_mem(engine, dati, stato_default="FLAT"):
     """Ripristina posizioni Core/Incrementi e stato Anti-Frullo da memoria_trend.json."""
     pos_core = dati.get("posizioni_core", [])
@@ -1911,8 +1938,14 @@ def _sync_engine_state_from_mem(engine, dati, stato_default="FLAT"):
     engine.signal_stop_price_tk = dati.get("signal_stop_price_tk")
     engine.current_tk = dati.get("current_tk")
     engine.current_kj = dati.get("current_kj")
-    engine.core_ref_line = dati.get("core_ref_line", "KJ")
-    engine.core_ref_value = dati.get("core_ref_value")
+    dir_sync = engine.current_direction if getattr(engine, "current_direction", "FLAT") in ("LONG", "SHORT") else stato_corrente
+    if dir_sync in ("LONG", "SHORT") and pos_core:
+        ref_l_sync, ref_v_sync = engine._get_core_reference()
+        engine.core_ref_line = ref_l_sync
+        engine.core_ref_value = ref_v_sync
+    else:
+        engine.core_ref_line = "KJ"
+        engine.core_ref_value = None
     engine.af_level = int(dati.get("af_level", 0) or 0)
     engine.af_box_low = dati.get("af_box_low")
     engine.af_box_high = dati.get("af_box_high")
@@ -1920,7 +1953,6 @@ def _sync_engine_state_from_mem(engine, dati, stato_default="FLAT"):
     engine.af_flat_candles = int(dati.get("af_flat_candles", 0) or 0)
     engine.af_probe_active = bool(dati.get("af_probe_active", False))
     raw_af_sl = dati.get("af_entry_stop_price")
-    dir_sync = engine.current_direction if getattr(engine, "current_direction", "FLAT") in ("LONG", "SHORT") else stato_corrente
     engine.af_entry_stop_price = raw_af_sl if engine._is_af_entry_stop_valid(raw_af_sl, dir_sync) else None
     raw_cce = dati.get("core_candles_elapsed")
     engine.core_candles_elapsed = int(raw_cce) if raw_cce is not None else (3 if (dir_sync in ("LONG", "SHORT") and pos_core) else 0)
@@ -2364,10 +2396,10 @@ def processa_eventi_engine(nome, engine, events, epic, valuta, size_i, headers, 
             pulisci_posizioni_epic(nome, epic, headers)
             if not auto_restart:
                 engine.reset()
-                aggiorna_memoria(nome, {"attivo": False, "stato": "FLAT", "direzione": "", "posizioni_core": [], "posizioni_incr": [], "trailing_sl_incr": None, "trailing_sl_core": None, "signal_candle_active": False, "signal_stop_price": None, "signal_candle_tk_active": False, "signal_stop_price_tk": None, **_af_state_dict(engine)})
+                aggiorna_memoria(nome, {"attivo": False, "stato": "FLAT", "direzione": "", "posizioni_core": [], "posizioni_incr": [], "trailing_sl_incr": None, "trailing_sl_core": None, "signal_candle_active": False, "signal_stop_price": None, "signal_candle_tk_active": False, "signal_stop_price_tk": None, "core_ref_line": "KJ", "core_ref_value": None, **_af_state_dict(engine)})
                 print_log(nome, "💤 Auto-Restart disattivato. Macchina spenta.")
             else:
-                aggiorna_memoria(nome, {"stato": "FLAT", "direzione": "", "posizioni_core": [], "posizioni_incr": [], "trailing_sl_incr": None, "trailing_sl_core": None, "signal_candle_active": False, "signal_stop_price": None, "signal_candle_tk_active": False, "signal_stop_price_tk": None, **_af_state_dict(engine)})
+                aggiorna_memoria(nome, {"stato": "FLAT", "direzione": "", "posizioni_core": [], "posizioni_incr": [], "trailing_sl_incr": None, "trailing_sl_core": None, "signal_candle_active": False, "signal_stop_price": None, "signal_candle_tk_active": False, "signal_stop_price_tk": None, "core_ref_line": "KJ", "core_ref_value": None, **_af_state_dict(engine)})
             
     # Salvataggio posizioni aggiornate
     if engine.is_running:
@@ -2987,6 +3019,26 @@ def esegui_ciclo_trend():
             
             # Se non ci sono posizioni per questo epic né in memoria né da chiudere, salta immediatamente!
             if not trend_tickets_epic and not da_chiudere and not pos_core and not pos_incr:
+                if nome in stato_motore.motori:
+                    eng_idle = stato_motore.motori[nome]
+                    prev_tf_idle = str(eng_idle.config.get("timeframe", tf)).upper()
+                    if prev_tf_idle != str(tf).upper():
+                        eng_idle.config["timeframe"] = tf
+                        eng_idle.config["atr21_pips"] = atr21_val
+                        eng_idle.reset()
+                        tk_i, kj_i = _riallinea_engine_da_candele(eng_idle, candele_locali, is_candle_just_closed=((nome, tf) in candele_appena_chiuse))
+                        aggiorna_memoria(nome, {
+                            "current_tk": tk_i,
+                            "current_kj": kj_i,
+                            "current_atr21": atr21_val,
+                            "core_ref_line": "KJ",
+                            "core_ref_value": None,
+                            "signal_candle_active": False,
+                            "signal_stop_price": None,
+                            "signal_candle_tk_active": False,
+                            "signal_stop_price_tk": None,
+                            **_af_state_dict(eng_idle),
+                        })
                 continue
 
             pos_ig_strum = [
@@ -3055,6 +3107,12 @@ def esegui_ciclo_trend():
                         "posizioni_incr": [], 
                         "trailing_sl_core": None, 
                         "trailing_sl_incr": None, 
+                        "signal_candle_active": False,
+                        "signal_stop_price": None,
+                        "signal_candle_tk_active": False,
+                        "signal_stop_price_tk": None,
+                        "core_ref_line": "KJ",
+                        "core_ref_value": None,
                         "stato": "FLAT",
                         "direzione": "",
                         "da_chiudere_a_riapertura": False,
@@ -3083,6 +3141,12 @@ def esegui_ciclo_trend():
                         "posizioni_incr": [], 
                         "trailing_sl_core": None, 
                         "trailing_sl_incr": None, 
+                        "signal_candle_active": False,
+                        "signal_stop_price": None,
+                        "signal_candle_tk_active": False,
+                        "signal_stop_price_tk": None,
+                        "core_ref_line": "KJ",
+                        "core_ref_value": None,
                         "stato": "FLAT",
                         "direzione": "",
                         "da_chiudere_a_riapertura": False,
@@ -3110,8 +3174,7 @@ def esegui_ciclo_trend():
                 "tp_kj_distance_h1": CONFIG_STRUMENTI[nome].get("tp_kj_distance_h1", 100)
             }
             stato_motore.motori[nome] = CoreEngine(cfg)
-            if candele_locali:
-                stato_motore.motori[nome].seed_history(_raw_candele_to_objs(candele_locali[-100:]))
+            is_just_closed_init = (nome, tf) in candele_appena_chiuse
             if is_attivo and (dati.get("posizioni_core") or dati.get("posizioni_incr") or (stato_corrente in ("LONG", "SHORT")) or (auto_restart and not trigger_attivo)):
                 stato_motore.motori[nome].is_running = True
                 stato_motore.motori[nome].current_direction = stato_corrente if stato_corrente in ("LONG", "SHORT") else "FLAT"
@@ -3126,7 +3189,11 @@ def esegui_ciclo_trend():
                 raw_af_sl_init = dati.get("af_entry_stop_price")
                 dir_sync_init = stato_corrente if stato_corrente in ("LONG", "SHORT") else "FLAT"
                 stato_motore.motori[nome].af_entry_stop_price = raw_af_sl_init if stato_motore.motori[nome]._is_af_entry_stop_valid(raw_af_sl_init, dir_sync_init) else None
+            _riallinea_engine_da_candele(stato_motore.motori[nome], candele_locali, is_candle_just_closed=is_just_closed_init)
         else:
+            prev_tf_cur = str(stato_motore.motori[nome].config.get("timeframe", tf)).upper()
+            new_tf_cur = str(tf).upper()
+            tf_changed = (prev_tf_cur != new_tf_cur)
             prev_inc_att = stato_motore.motori[nome].config.get("incrementi_attivi", True)
             stato_motore.motori[nome].config["nome"] = nome
             stato_motore.motori[nome].config["size_i"] = size_i
@@ -3148,6 +3215,42 @@ def esegui_ciclo_trend():
                 )
                 print_log(nome, stato_msg_inc)
             eng_cur = stato_motore.motori[nome]
+            is_just_closed_cur = (nome, tf) in candele_appena_chiuse
+            if tf_changed:
+                if not eng_cur.pm.get_all_core_positions():
+                    eng_cur.reset_anti_frullo()
+                    eng_cur.trailing_sl_core = None
+                    eng_cur.trailing_sl_incr = None
+                    eng_cur.signal_candle_active = False
+                    eng_cur.signal_stop_price = None
+                    eng_cur.signal_candle_tk_active = False
+                    eng_cur.signal_stop_price_tk = None
+                tk_new, kj_new = _riallinea_engine_da_candele(eng_cur, candele_locali, is_candle_just_closed=is_just_closed_cur)
+                up_tf = {
+                    "current_tk": tk_new,
+                    "current_kj": kj_new,
+                    "current_atr21": atr21_val,
+                    "core_ref_line": eng_cur.core_ref_line,
+                    "core_ref_value": eng_cur.core_ref_value,
+                    "signal_candle_active": eng_cur.signal_candle_active,
+                    "signal_stop_price": eng_cur.signal_stop_price,
+                    "signal_candle_tk_active": eng_cur.signal_candle_tk_active,
+                    "signal_stop_price_tk": eng_cur.signal_stop_price_tk,
+                }
+                if not eng_cur.pm.get_all_core_positions():
+                    up_tf.update(_af_state_dict(eng_cur))
+                aggiorna_memoria(nome, up_tf)
+                dati.update(up_tf)
+                print_log(nome, f"🔄 Timeframe cambiato ({format_tf_label(prev_tf_cur)} -> {format_tf_label(new_tf_cur)}): riallineati TK={tk_new}, KJ={kj_new} in RAM e memoria.")
+            elif eng_cur.current_tk is None or eng_cur.current_kj is None:
+                _riallinea_engine_da_candele(eng_cur, candele_locali, is_candle_just_closed=is_just_closed_cur)
+            elif eng_cur.current_direction == "FLAT" and not eng_cur.pm.get_all_core_positions():
+                eng_cur.core_ref_line = "KJ"
+                eng_cur.core_ref_value = None
+                if dati.get("core_ref_value") is not None or dati.get("core_ref_line", "KJ") != "KJ":
+                    aggiorna_memoria(nome, {"core_ref_line": "KJ", "core_ref_value": None})
+                    dati["core_ref_line"] = "KJ"
+                    dati["core_ref_value"] = None
             if not auto_restart and eng_cur.current_direction == "FLAT":
                 if eng_cur.af_level > 0 or eng_cur.af_probe_active or eng_cur.af_entry_stop_price is not None:
                     eng_cur.reset_anti_frullo()
@@ -3155,7 +3258,7 @@ def esegui_ciclo_trend():
             if is_attivo and not eng_cur.is_running and auto_restart and not trigger_attivo and eng_cur.current_direction == "FLAT":
                 eng_cur.is_running = True
                 if not eng_cur.candles and candele_locali:
-                    eng_cur.seed_history(_raw_candele_to_objs(candele_locali[-100:]))
+                    _riallinea_engine_da_candele(eng_cur, candele_locali, is_candle_just_closed=is_just_closed_cur)
         
         engine = stato_motore.motori[nome]
         
@@ -3413,6 +3516,10 @@ def esegui_ciclo_trend():
                     "trailing_sl_incr": engine.trailing_sl_incr,
                     "signal_candle_active": getattr(engine, "signal_candle_active", False),
                     "signal_stop_price": getattr(engine, "signal_stop_price", None),
+                    "signal_candle_tk_active": getattr(engine, "signal_candle_tk_active", False),
+                    "signal_stop_price_tk": getattr(engine, "signal_stop_price_tk", None),
+                    "core_ref_line": getattr(engine, "core_ref_line", "KJ"),
+                    "core_ref_value": getattr(engine, "core_ref_value", None),
                     "storico_wip_trend": storico[-30:],
                     **_af_state_dict(engine)
                 }
@@ -3496,20 +3603,16 @@ def esegui_ciclo_trend():
         if not is_candle_just_closed and not needs_start and not trigger_attivo:
             continue
 
-        # Seed dello storico (ultime 100 candele chiuse TRANNE l'ultima se è fine candela appena chiusa)
-        subset = candele_locali[:-1] if (is_candle_just_closed and len(candele_locali) > 1) else candele_locali
-        storic_candles = _raw_candele_to_objs(subset[-100:])
-            
-        engine.seed_history(storic_candles)
-        
-        tk_val = engine._calculate_donchian(engine.config.get("tk_periods", 21))
-        kj_val = engine._calculate_donchian(engine.config.get("kj_periods", 55))
+        # Riallinea sempre storico, TK21 e KJ55 in RAM e in memoria prima di ogni avvio/trigger/candle_close
+        tk_val, kj_val = _riallinea_engine_da_candele(engine, candele_locali, is_candle_just_closed=is_candle_just_closed)
         
         # Salva SEMPRE tk, kj e il timestamp della candela
         snapshot_time = candele_locali[-1].get("snapshotTime", "") if candele_locali else ""
         aggiorna_memoria(nome, {
             "current_tk": tk_val, 
             "current_kj": kj_val,
+            "core_ref_line": getattr(engine, "core_ref_line", "KJ"),
+            "core_ref_value": getattr(engine, "core_ref_value", None),
             "signal_candle_active": getattr(engine, "signal_candle_active", False),
             "signal_stop_price": getattr(engine, "signal_stop_price", None),
             "last_candle_time": snapshot_time
@@ -3585,12 +3688,13 @@ def esegui_ciclo_trend():
 
             if cond_soddisfatta:
                 print_log(nome, f"🎯 TRIGGER {trig_dir} COLPITO LIVE A {check_px:.{dec}f}! Avvio ordine Core a mercato...")
-                pos = engine.start(check_px, trig_dir)
                 engine.reset_anti_frullo()
+                pos = engine.start(check_px, trig_dir)
                 ok, real_lvl, deal_id = invia_ordine_mercato(nome, epic, valuta, trig_dir, size_i, headers, dec, etichetta="[CORE-TRIG]")
                 if ok:
                     pos.entry_price = real_lvl if real_lvl else check_px
                     pos.ticket = deal_id
+                    pos.opened_at = time.time()
                     ora_str = now_it().strftime("%d/%m %H:%M:%S")
                     mult = CONFIG_STRUMENTI.get(nome, {}).get("moltiplicatore", 0.0001)
                     dist_kj_pip = abs(pos.entry_price - kj_val) / mult if (kj_val is not None and mult) else 0.0
@@ -3605,6 +3709,14 @@ def esegui_ciclo_trend():
                         "posizioni_core": [pos.to_dict()],
                         "posizioni_incr": [],
                         "core_candles_elapsed": 0,
+                        "current_tk": engine.current_tk,
+                        "current_kj": engine.current_kj,
+                        "core_ref_line": getattr(engine, "core_ref_line", "KJ"),
+                        "core_ref_value": getattr(engine, "core_ref_value", None),
+                        "signal_candle_active": False,
+                        "signal_stop_price": None,
+                        "signal_candle_tk_active": False,
+                        "signal_stop_price_tk": None,
                         "trigger_start_attivo": False,
                         "trigger_start_prezzo": None,
                         "trigger_start_direzione": None,
@@ -3612,7 +3724,8 @@ def esegui_ciclo_trend():
                         "needs_manual_start": False,
                         "comando_reset": False,
                         "msg_manuale": "",
-                        "storico_wip_trend": storico[-30:]
+                        "storico_wip_trend": storico[-30:],
+                        **_af_state_dict(engine),
                     })
                     print_log(nome, f"🎯 Trigger Live Eseguito! Open Core {trig_dir} a {pos.entry_price:.{dec}f}{dist_str}")
                     body_ntfy = f"[{nome}] Trigger Eseguito Live: {trig_dir} a {pos.entry_price:.{dec}f}{dist_str} (Livello: {trig_px:.{dec}f})"
@@ -3675,8 +3788,8 @@ def esegui_ciclo_trend():
                     })
                     continue
 
-            pos = engine.start(px_start, direzione)
             engine.reset_anti_frullo()
+            pos = engine.start(px_start, direzione)
             ok, real_lvl, deal_id = invia_ordine_mercato(nome, epic, valuta, direzione, size_i, headers, dec, etichetta="[CORE]")
             if ok:
                 pos.entry_price = real_lvl if real_lvl else px_start
@@ -3697,10 +3810,19 @@ def esegui_ciclo_trend():
                     "posizioni_core": [pos.to_dict()], 
                     "posizioni_incr": [], 
                     "core_candles_elapsed": 0,
+                    "current_tk": engine.current_tk,
+                    "current_kj": engine.current_kj,
+                    "core_ref_line": getattr(engine, "core_ref_line", "KJ"),
+                    "core_ref_value": getattr(engine, "core_ref_value", None),
+                    "signal_candle_active": False,
+                    "signal_stop_price": None,
+                    "signal_candle_tk_active": False,
+                    "signal_stop_price_tk": None,
                     "needs_manual_start": False,
                     "comando_reset": False,
                     "msg_manuale": "",
-                    "storico_wip_trend": [f"[{ora_str}] {msg}"]
+                    "storico_wip_trend": [f"[{ora_str}] {msg}"],
+                    **_af_state_dict(engine),
                 })
                 print_log(nome, f"🚀 Open Core {direzione} a {pos.entry_price:.{dec}f}{dist_str}.")
                 body_core_ntfy = f"[{nome}] {direzione} a {pos.entry_price:.{dec}f}{dist_str}"

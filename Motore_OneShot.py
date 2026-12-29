@@ -257,7 +257,11 @@ class OneShotRunner:
 
         new_cfg = merge_oneshot_config(disk.get("config"))
         self.state["config"] = new_cfg
-        self.state["capital_eur"] = float(disk.get("capital_eur", new_cfg.get("capital_eur", 35000.0)) or 35000.0)
+        self.state["capital_eur"] = float(disk.get("capital_eur", new_cfg.get("capital_eur", 20000.0)) or 20000.0)
+        self.state["peak_equity_eur"] = max(
+            float(disk.get("peak_equity_eur", self.state["capital_eur"]) or self.state["capital_eur"]),
+            self.state["capital_eur"] + max(0.0, float(self.state.get("realised_pnl_eur", 0.0) or 0.0)),
+        )
         self.state["ui_seq"] = disk_seq
         self.engine = OneShotEngine(self.state, new_cfg)
         self.log("🔄 Parametri / toggle OneShot ricaricati a caldo dalla Dashboard.")

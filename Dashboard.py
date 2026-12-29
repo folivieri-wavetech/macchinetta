@@ -1390,7 +1390,14 @@ def dialog_sync_start_trend(conto_partenza, nome_strumento):
                 "posizioni_core": [],
                 "posizioni_incr": [],
                 "trailing_sl_core": None,
-                "trailing_sl_incr": None
+                "trailing_sl_incr": None,
+                "core_ref_line": "KJ",
+                "core_ref_value": None,
+                "signal_candle_active": False,
+                "signal_stop_price": None,
+                "signal_candle_tk_active": False,
+                "signal_stop_price_tk": None,
+                "core_candles_elapsed": 0
             }
             salva_memoria_trend(conto_t, full_mem_t)
             
@@ -3804,6 +3811,15 @@ else:
                     "af_box_kj_ref": None, "af_flat_candles": 0,
                     "af_probe_active": False, "af_entry_stop_price": None,
                 }
+                _TREND_REF_RESET_FIELDS = {
+                    "core_ref_line": "KJ",
+                    "core_ref_value": None,
+                    "signal_candle_active": False,
+                    "signal_stop_price": None,
+                    "signal_candle_tk_active": False,
+                    "signal_stop_price_tk": None,
+                    "core_candles_elapsed": 0,
+                }
 
                 def _cb_annulla_trigger(c_sel, n_strum):
                     st.session_state[f"trig_px_{c_sel}_{n_strum}"] = ""
@@ -3993,6 +4009,18 @@ else:
                                     st.error("🛑 Profilo VIEWER: operatività disabilitata.")
                                     st.rerun()
                                 new_tf_save = st.session_state.get(f"tf_{conto_selezionato}_{nome}", tf_val)
+                                kj_save, tk_save = current_kj, current_tk
+                                if new_tf_save != tf_val:
+                                    tf_badge_save = tf_map.get(new_tf_save, new_tf_save)
+                                    tf_info_s = (radar_data.get(nome, {}) or {}).get("timeframes", {}).get(tf_badge_save, {}) if radar_data else {}
+                                    kj_save = tf_info_s.get("kj")
+                                    tk_save = tf_info_s.get("tk")
+                                    if kj_save is None or tk_save is None:
+                                        c_new_tf = carica_candele_locali_dash(conto_selezionato, nome, new_tf_save, px_live=px_ref)
+                                        if kj_save is None:
+                                            kj_save = calcola_kj55_da_candele_dash(c_new_tf, periods=55)
+                                        if tk_save is None:
+                                            tk_save = calcola_kj55_da_candele_dash(c_new_tf, periods=21)
                                 up_save = {
                                     **dati_salvati,
                                     "timeframe": new_tf_save,
@@ -4001,11 +4029,13 @@ else:
                                     "scala": st.session_state.get(f"sc_{conto_selezionato}_{nome}", scala_val),
                                     "auto_restart": bool(auto_restart),
                                     "incrementi_attivi": bool(incrementi_attivi),
-                                    "current_kj": current_kj,
-                                    "current_tk": current_tk
+                                    "current_kj": kj_save,
+                                    "current_tk": tk_save
                                 }
                                 if (not auto_restart and stato_corrente == "FLAT") or (new_tf_save != tf_val):
                                     up_save.update(_AF_RESET_FIELDS)
+                                if stato_corrente == "FLAT":
+                                    up_save.update(_TREND_REF_RESET_FIELDS)
                                 if has_trigger_input:
                                     up_save["trigger_start_prezzo"] = trig_px_val
                                 elif not is_trig_attivo:
@@ -4139,6 +4169,7 @@ else:
                                                 "auto_restart": bool(auto_restart),
                                                 "incrementi_attivi": bool(incrementi_attivi),
                                                 **_AF_RESET_FIELDS,
+                                                **_TREND_REF_RESET_FIELDS,
                                                 "attivo": False, 
                                                 "comando_reset": False,
                                                 "direzione": "LONG", 
@@ -4181,6 +4212,7 @@ else:
                                                 "auto_restart": bool(auto_restart),
                                                 "incrementi_attivi": bool(incrementi_attivi),
                                                 **_AF_RESET_FIELDS,
+                                                **_TREND_REF_RESET_FIELDS,
                                                 "attivo": True, 
                                                 "comando_reset": False,
                                                 "direzione": "LONG", 
@@ -4245,6 +4277,7 @@ else:
                                                 "auto_restart": bool(auto_restart),
                                                 "incrementi_attivi": bool(incrementi_attivi),
                                                 **_AF_RESET_FIELDS,
+                                                **_TREND_REF_RESET_FIELDS,
                                                 "attivo": False, 
                                                 "comando_reset": False,
                                                 "direzione": "SHORT", 
@@ -4287,6 +4320,7 @@ else:
                                                 "auto_restart": bool(auto_restart),
                                                 "incrementi_attivi": bool(incrementi_attivi),
                                                 **_AF_RESET_FIELDS,
+                                                **_TREND_REF_RESET_FIELDS,
                                                 "attivo": True, 
                                                 "comando_reset": False,
                                                 "direzione": "SHORT", 
@@ -4447,7 +4481,8 @@ else:
                                             "da_chiudere_a_riapertura": False,
                                             "storico_wip_trend": storico[-30:],
                                             "msg_manuale": "",
-                                            **_AF_RESET_FIELDS
+                                            **_AF_RESET_FIELDS,
+                                            **_TREND_REF_RESET_FIELDS
                                         }
                                     else:
                                         storico.append(f"[{ora_str}] ⚠️ STOP Rifiutato su IG ({msg_ig}). Posizione in attesa di riapertura.")

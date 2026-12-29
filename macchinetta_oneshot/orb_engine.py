@@ -26,7 +26,7 @@ def rome_parts(ts_ms: float) -> tuple[str, int]:
 
 def equity_eur(state: dict) -> float:
     """Restituisce l'equity virtuale OneShot (capitale iniziale + P/L realizzato)."""
-    return float(state.get("capital_eur", 35000.0) or 35000.0) + float(state.get("realised_pnl_eur", 0.0) or 0.0)
+    return float(state.get("capital_eur", 20000.0) or 20000.0) + float(state.get("realised_pnl_eur", 0.0) or 0.0)
 
 
 def update_peak(state: dict) -> None:
@@ -39,6 +39,18 @@ def update_peak(state: dict) -> None:
 def total_open_notional(state: dict) -> float:
     """Somma del nozionale EUR di tutte le posizioni OneShot attualmente aperte."""
     return sum(float(p.get("notional_eur", 0.0) or 0.0) for p in (state.get("positions") or {}).values())
+
+
+def total_open_margin(state: dict, markets_by_epic: dict = None) -> float:
+    """Somma del margine IG stimato in EUR di tutte le posizioni OneShot attualmente aperte."""
+    tot = 0.0
+    for ep, p in (state.get("positions") or {}).items():
+        if p.get("margin_eur") is not None:
+            tot += float(p.get("margin_eur") or 0.0)
+        else:
+            m_pct = float((markets_by_epic or {}).get(ep, {}).get("margin_pct", 5.0) or 5.0)
+            tot += float(p.get("notional_eur", 0.0) or 0.0) * (m_pct / 100.0)
+    return round(tot, 2)
 
 
 def is_hourly_range_hour(market: dict, hour_rome: int) -> bool:
@@ -55,23 +67,38 @@ def compute_orb_size(
     market: dict,
     config: dict,
     fx_to_eur_override: float = None,
+    used_margin_eur: float = 0.0,
 ) -> dict:
     """
-    Calcola la size dei contratti secondo rischio % e cap nozionale, rispettando size_step e min_size IG.
-    Se la size risultante è inferiore al minimo IG del mercato, restituisce ok=False.
+    Calcola la size dei contratti secondo rischio % e margine IG reale disponibile (entro max_total_margin_pct
+    e max_margin_per_pos_pct), rispettando size_step, min_size e max_size dello strumento.
+    Se la size risultante è inferiore al minimo del mercato, restituisce ok=False.
     """
     if not (entry > 0) or not (stop_distance > 0) or not (equity > 0):
-        return {"ok": False, "size": 0.0, "notional_eur": 0.0, "risk_eur": 0.0, "reason": "input non valido"}
+        return {"ok": False, "size": 0.0, "notional_eur": 0.0, "margin_eur": 0.0, "risk_eur": 0.0, "reason": "input non valido"}
 
     eur_unit = eur_per_price_unit(market, fx_to_eur_override=fx_to_eur_override)
     notional_per_contract = float(entry) * eur_unit
     risk_per_contract = float(stop_distance) * eur_unit
-    max_notional_pct = float(config.get("max_notional_per_pos_pct", 60.0) or 60.0)
-    risk_pct = float(config.get("risk_per_trade_pct", 0.1) or 0.1)
+    margin_pct = float(market.get("margin_pct", 5.0) or 5.0)
+    margin_per_contract = notional_per_contract * (margin_pct / 100.0)
 
-    max_notional = (float(equity) * max_notional_pct) / 100.0
+    risk_pct = float(config.get("risk_per_trade_pct", 0.5) or 0.5)
+    max_tot_margin_pct = float(config.get("max_total_margin_pct", 70.0) or 70.0)
+    max_pos_margin_pct = float(config.get("max_margin_per_pos_pct", 35.0) or 35.0)
+
     risk_budget = (float(equity) * risk_pct) / 100.0
-    raw = min(max_notional / notional_per_contract, risk_budget / risk_per_contract)
+    max_tot_margin = (float(equity) * max_tot_margin_pct) / 100.0
+    avail_margin = max(0.0, max_tot_margin - float(used_margin_eur or 0.0))
+    pos_margin_cap = min(avail_margin, (float(equity) * max_pos_margin_pct) / 100.0) if max_pos_margin_pct > 0 else avail_margin
+
+    raw_risk = risk_budget / risk_per_contract
+    raw_margin = (pos_margin_cap / margin_per_contract) if margin_per_contract > 0 else raw_risk
+    raw = min(raw_risk, raw_margin)
+
+    max_size = float(market.get("max_size", 0.0) or 0.0)
+    if max_size > 0:
+        raw = min(raw, max_size)
 
     step = float(config.get("size_step", market.get("size_step", 0.1)) or 0.1)
     if step <= 0:
@@ -79,20 +106,26 @@ def compute_orb_size(
     size = math.floor((raw + 1e-9) / step) * step
     size = round(size, 4)
 
-    min_size = float(market.get("min_size", 0.1) or 0.1)
+    min_size = float(market.get("min_size", 1.0) or 1.0)
     if size + 1e-9 < min_size or size <= 0:
+        if avail_margin < margin_per_contract * min_size:
+            reason_fail = f"margine residuo {avail_margin:.0f}€ insufficiente per {min_size} mini ({margin_per_contract * min_size:.0f}€)"
+        else:
+            reason_fail = f"size {size:.2f} sotto minimo IG {min_size}"
         return {
             "ok": False,
             "size": 0.0,
             "notional_eur": 0.0,
+            "margin_eur": 0.0,
             "risk_eur": 0.0,
-            "reason": f"size {size:.2f} sotto minimo IG {min_size}",
+            "reason": reason_fail,
         }
 
     return {
         "ok": True,
         "size": size,
         "notional_eur": round(size * notional_per_contract, 2),
+        "margin_eur": round(size * margin_per_contract, 2),
         "risk_eur": round(size * risk_per_contract, 2),
     }
 
@@ -331,8 +364,12 @@ class OneShotEngine:
         risk_eur: float,
         journal_events: list,
         extra: dict = None,
+        margin_eur: float | None = None,
     ) -> dict:
         pos_id = f"OS_{uuid.uuid4().hex[:8].upper()}"
+        if margin_eur is None:
+            m_pct = float(market.get("margin_pct", 5.0) or 5.0)
+            margin_eur = round(float(notional_eur) * (m_pct / 100.0), 2)
         pos = {
             "epic": market["epic"],
             "name": market["name"],
@@ -346,6 +383,7 @@ class OneShotEngine:
             **({"target": float(target_price)} if target_price is not None else {}),
             "range_pct": float(range_pct),
             "notional_eur": float(notional_eur),
+            "margin_eur": float(margin_eur),
             "risk_eur": float(risk_eur),
             "position_id": pos_id,
             "trail_active": False,
@@ -365,6 +403,7 @@ class OneShotEngine:
             **({"target": float(target_price)} if target_price is not None else {}),
             "size": float(size),
             "notional_eur": float(notional_eur),
+            "margin_eur": float(margin_eur),
             "risk_eur": float(risk_eur),
             "position_id": pos_id,
             "mode": pos["mode"],
@@ -374,19 +413,20 @@ class OneShotEngine:
         journal_events.append(ev)
         return pos
 
-    def _can_add_direction(self, direction: str, notional_to_add: float, equity: float) -> tuple[bool, str]:
+    def _can_add_direction(self, direction: str, margin_to_add: float, equity: float) -> tuple[bool, str]:
         positions = self.state.get("positions") or {}
         max_pos = int(self.config.get("max_positions", 5) or 5)
         max_same_dir = int(self.config.get("max_same_direction", 3) or 3)
-        max_tot_notional_pct = float(self.config.get("max_total_notional_pct", 300.0) or 300.0)
+        max_tot_margin_pct = float(self.config.get("max_total_margin_pct", 70.0) or 70.0)
 
         if len(positions) >= max_pos:
             return False, "max_positions"
         same_dir_cnt = sum(1 for p in positions.values() if p.get("direction") == direction)
         if same_dir_cnt >= max_same_dir:
             return False, "max_same_direction"
-        if total_open_notional(self.state) + float(notional_to_add) > (float(equity) * max_tot_notional_pct) / 100.0:
-            return False, "max_total_notional"
+        mkts = self._market_map(include_disabled=True)
+        if total_open_margin(self.state, mkts) + float(margin_to_add) > (float(equity) * max_tot_margin_pct) / 100.0 + 1e-6:
+            return False, "max_total_margin"
         return True, ""
 
     def _arm_working_orders_for_range(
@@ -408,7 +448,8 @@ class OneShotEngine:
 
         width = float(rng["high"]) - float(rng["low"])
         stop_distance = stop_mult * width
-        equity = equity_eur(self.state) if self.config.get("compound", True) else float(self.state.get("capital_eur", 35000.0))
+        equity = equity_eur(self.state) if self.config.get("compound", True) else float(self.state.get("capital_eur", 20000.0))
+        used_margin = total_open_margin(self.state, self._market_map(include_disabled=True))
 
         placed = 0
         for direction, side, boundary in (
@@ -419,7 +460,13 @@ class OneShotEngine:
             target_price = (boundary + side * target_r * stop_distance) if target_mode == "r" else None
 
             sizing = compute_orb_size(
-                equity, boundary, stop_distance, market, self.config, fx_to_eur_override=fx_to_eur_override
+                equity,
+                boundary,
+                stop_distance,
+                market,
+                self.config,
+                fx_to_eur_override=fx_to_eur_override,
+                used_margin_eur=used_margin,
             )
             if not sizing["ok"]:
                 journal_events.append({
@@ -433,7 +480,7 @@ class OneShotEngine:
                 })
                 continue
 
-            ok_risk, risk_reason = self._can_add_direction(direction, sizing["notional_eur"], equity)
+            ok_risk, risk_reason = self._can_add_direction(direction, sizing["margin_eur"], equity)
             if not ok_risk:
                 journal_events.append({
                     "kind": "skip",
@@ -485,6 +532,7 @@ class OneShotEngine:
                 **({"target": target_price} if target_price is not None else {}),
                 "range_pct": rng["range_pct"],
                 "notional_eur": sizing["notional_eur"],
+                "margin_eur": sizing["margin_eur"],
                 "risk_eur": sizing["risk_eur"],
                 "placed_at": now_ts,
             }
@@ -719,8 +767,12 @@ class OneShotEngine:
                     "reason": "oco_opposite_filled",
                 })
 
-        equity = equity_eur(self.state) if self.config.get("compound", True) else float(self.state.get("capital_eur", 35000.0))
-        ok_risk, risk_reason = self._can_add_direction(order["direction"], order["notional_eur"], equity)
+        equity = equity_eur(self.state) if self.config.get("compound", True) else float(self.state.get("capital_eur", 20000.0))
+        order_margin = order.get("margin_eur")
+        if order_margin is None:
+            m_pct = float(market.get("margin_pct", 5.0) or 5.0)
+            order_margin = float(order.get("notional_eur", 0.0) or 0.0) * (m_pct / 100.0)
+        ok_risk, risk_reason = self._can_add_direction(order["direction"], float(order_margin), equity)
         if not ok_risk:
             if rng:
                 rng["status"] = "done"
@@ -749,6 +801,7 @@ class OneShotEngine:
             risk_eur=order["risk_eur"],
             journal_events=journal_events,
             extra={"quote_bid": float(bid), "quote_offer": float(offer)},
+            margin_eur=float(order_margin),
         )
         if rng:
             rng["status"] = "done"
@@ -876,7 +929,11 @@ def run_backtest_oneshot(
                         stop_price = boundary - side * stop_distance
                         target_price = (boundary + side * target_r * stop_distance) if target_mode == "r" else None
                         eq_now = equity_eur(state) if cfg.get("compound", True) else cap
-                        sizing = compute_orb_size(eq_now, boundary, stop_distance, market, cfg, fx_to_eur_override=fx_ovr)
+                        used_m = total_open_margin(state, market_map)
+                        sizing = compute_orb_size(
+                            eq_now, boundary, stop_distance, market, cfg,
+                            fx_to_eur_override=fx_ovr, used_margin_eur=used_m,
+                        )
                         ok_ig, ig_reason = validate_working_order_constraints(
                             direction=direction,
                             boundary=boundary,
@@ -885,7 +942,7 @@ def run_backtest_oneshot(
                             market=market,
                             require_min_working_dist=False,
                         )
-                        ok_risk, risk_reason = eng._can_add_direction(direction, sizing.get("notional_eur", 0.0), eq_now)
+                        ok_risk, risk_reason = eng._can_add_direction(direction, sizing.get("margin_eur", 0.0), eq_now)
                         if sizing["ok"] and ok_ig and ok_risk:
                             eng._open_position(
                                 market=market,
@@ -899,6 +956,7 @@ def run_backtest_oneshot(
                                 notional_eur=sizing["notional_eur"],
                                 risk_eur=sizing["risk_eur"],
                                 journal_events=journal,
+                                margin_eur=sizing["margin_eur"],
                             )
                             continue
                         else:

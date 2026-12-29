@@ -17,6 +17,7 @@ from macchinetta_oneshot import (
     run_backtest_oneshot,
     salva_oneshot_state,
     azzera_oneshot_state,
+    total_open_margin,
 )
 
 try:
@@ -156,13 +157,16 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
         closed_all = state.get("closed", []) or []
         closed_pf = [c for c in closed_all if isinstance(c, dict) and not c.get("escluso_pfoglio")]
 
-        cap_init = float(state.get("capital_eur", cfg.get("capital_eur", 35000.0)) or 35000.0)
+        cap_init = float(state.get("capital_eur", cfg.get("capital_eur", 20000.0)) or 20000.0)
         pnl_real = round(sum(float(c.get("pnl_eur", 0.0) or 0.0) for c in closed_pf), 2)
         pnl_live = _calcola_pnl_aperto_oneshot(positions, markets_by_epic, state.get("quotes", {}), prezzi_live)
         eq_live = round(cap_init + pnl_real + pnl_live, 2)
         peak_eq = max(float(state.get("peak_equity_eur", cap_init) or cap_init), cap_init + pnl_real)
         dd_cur = round(eq_live - peak_eq, 2)
         dd_pct = round((dd_cur / peak_eq) * 100.0, 2) if peak_eq > 0 else 0.0
+        margine_imp = total_open_margin(state, markets_by_epic)
+        max_tot_m_pct = float(cfg.get("max_total_margin_pct", 70.0) or 70.0)
+        margine_max = round((eq_live * max_tot_m_pct) / 100.0, 2) if eq_live > 0 else 0.0
 
         wins = sum(1 for c in closed_pf if float(c.get("pnl_eur", 0.0) or 0.0) > 0)
         win_rate = round((wins / len(closed_pf)) * 100.0, 1) if closed_pf else 0.0
@@ -171,17 +175,19 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
         col_real_c = "#00E676" if pnl_real > 0 else ("#FA8072" if pnl_real < 0 else "#9CA3AF")
         col_dd_c = "#FA8072" if dd_cur < 0 else "#9CA3AF"
 
-        k1, k2, k3, k4, k5 = st.columns(5)
+        k1, k2, k3, k4, k5, k6 = st.columns(6)
         with k1:
-            st.markdown(f"<div style='text-align:center;'><div style='font-size:0.74rem; color:#9CA3AF;'>💰 Equity Virtuale</div><div style='font-size:1.15rem; font-weight:700; color:#FFD700;'>{_fmt_eur(eq_live)} €</div></div>", unsafe_allow_html=True)
+            st.markdown(f"<div style='text-align:center;'><div style='font-size:0.74rem; color:#9CA3AF;'>💰 Equity Virtuale</div><div style='font-size:1.12rem; font-weight:700; color:#FFD700;'>{_fmt_eur(eq_live)} €</div></div>", unsafe_allow_html=True)
         with k2:
-            st.markdown(f"<div style='text-align:center;'><div style='font-size:0.74rem; color:#9CA3AF;'>💹 P/L Live</div><div style='font-size:1.15rem; font-weight:700; color:{col_live_c};'>{'+' if pnl_live > 0 else ''}{_fmt_eur(pnl_live)} €</div></div>", unsafe_allow_html=True)
+            st.markdown(f"<div style='text-align:center;'><div style='font-size:0.74rem; color:#9CA3AF;'>🏦 Margine (Max {max_tot_m_pct:.0f}%)</div><div style='font-size:1.12rem; font-weight:700; color:#38bdf8;'>{_fmt_eur(margine_imp)} / {_fmt_eur(margine_max)} €</div></div>", unsafe_allow_html=True)
         with k3:
-            st.markdown(f"<div style='text-align:center;'><div style='font-size:0.74rem; color:#9CA3AF;'>📜 P/L Realizzato</div><div style='font-size:1.15rem; font-weight:700; color:{col_real_c};'>{'+' if pnl_real > 0 else ''}{_fmt_eur(pnl_real)} €</div></div>", unsafe_allow_html=True)
+            st.markdown(f"<div style='text-align:center;'><div style='font-size:0.74rem; color:#9CA3AF;'>💹 P/L Live</div><div style='font-size:1.12rem; font-weight:700; color:{col_live_c};'>{'+' if pnl_live > 0 else ''}{_fmt_eur(pnl_live)} €</div></div>", unsafe_allow_html=True)
         with k4:
-            st.markdown(f"<div style='text-align:center;'><div style='font-size:0.74rem; color:#9CA3AF;'>🎯 Trade (Aperte: {len(positions)})</div><div style='font-size:1.15rem; font-weight:700; color:#fff;'>{len(closed_pf)} ({win_rate:.1f}% win)</div></div>", unsafe_allow_html=True)
+            st.markdown(f"<div style='text-align:center;'><div style='font-size:0.74rem; color:#9CA3AF;'>📜 P/L Realizzato</div><div style='font-size:1.12rem; font-weight:700; color:{col_real_c};'>{'+' if pnl_real > 0 else ''}{_fmt_eur(pnl_real)} €</div></div>", unsafe_allow_html=True)
         with k5:
-            st.markdown(f"<div style='text-align:center;'><div style='font-size:0.74rem; color:#9CA3AF;'>📉 Drawdown</div><div style='font-size:1.15rem; font-weight:700; color:{col_dd_c};'>{_fmt_eur(dd_cur)} € ({dd_pct:.2f}%)</div></div>", unsafe_allow_html=True)
+            st.markdown(f"<div style='text-align:center;'><div style='font-size:0.74rem; color:#9CA3AF;'>🎯 Trade (Aperte: {len(positions)})</div><div style='font-size:1.12rem; font-weight:700; color:#fff;'>{len(closed_pf)} ({win_rate:.1f}% win)</div></div>", unsafe_allow_html=True)
+        with k6:
+            st.markdown(f"<div style='text-align:center;'><div style='font-size:0.74rem; color:#9CA3AF;'>📉 Drawdown</div><div style='font-size:1.12rem; font-weight:700; color:{col_dd_c};'>{_fmt_eur(dd_cur)} € ({dd_pct:.2f}%)</div></div>", unsafe_allow_html=True)
 
         st.markdown("<hr style='margin-top:8px; margin-bottom:10px; border-top:1px solid rgba(255,255,255,0.12);'>", unsafe_allow_html=True)
 
@@ -231,7 +237,11 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                     "Strumento": m["name"],
                     "EPIC IG": ep,
                     "Sessione (Roma)": f"{m['range_start_hour_rome']:02d}:00 - {m['eod_hour_rome']:02d}:00",
-                    "Min Size / Min Stop": f"{m['min_size']} / {m['min_stop_dist']}",
+                    "Min / Max Size": "{} / {}".format(
+                        m.get("min_size", 1.0),
+                        "Libero" if float(m.get("max_size", 0.0) or 0.0) <= 0 else m.get("max_size"),
+                    ),
+                    "Min Stop IG": f"{m['min_stop_dist']}",
                     "Quote Live": live_s,
                     "Range B1": range_s,
                     "Stato": st_lbl,
@@ -286,13 +296,13 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
             st.markdown("#### ⚙️ Parametri Strategia OneShot (ORB B1 — Liberamente Ottimizzabile)")
             p1, p2, p3, p4 = st.columns(4)
             with p1:
-                new_cap = st.number_input("Capitale Virtuale (€)", min_value=500.0, value=float(cfg.get("capital_eur", 35000.0)), step=1000.0, key=f"os_cap_{conto_selezionato}", disabled=(not is_operativo))
-                new_risk = st.number_input("Rischio per Trade (%)", min_value=0.01, max_value=5.0, value=float(cfg.get("risk_per_trade_pct", 0.3)), step=0.05, format="%.2f", key=f"os_risk_{conto_selezionato}", disabled=(not is_operativo))
-                new_max_npos = st.number_input("Cap Nozionale/Pos (%)", min_value=10.0, max_value=1000.0, value=float(cfg.get("max_notional_per_pos_pct", 150.0)), step=10.0, format="%.0f", key=f"os_mnpos_{conto_selezionato}", disabled=(not is_operativo))
+                new_cap = st.number_input("Capitale Virtuale (€)", min_value=500.0, value=float(cfg.get("capital_eur", 20000.0)), step=1000.0, key=f"os_cap_{conto_selezionato}", disabled=(not is_operativo))
+                new_risk = st.number_input("Rischio per Trade (%)", min_value=0.01, max_value=5.0, value=float(cfg.get("risk_per_trade_pct", 0.5)), step=0.05, format="%.2f", key=f"os_risk_{conto_selezionato}", disabled=(not is_operativo))
+                new_max_mtot = st.number_input("Max Margine Totale (%)", min_value=10.0, max_value=100.0, value=float(cfg.get("max_total_margin_pct", 70.0)), step=5.0, format="%.0f", key=f"os_mmtot_{conto_selezionato}", disabled=(not is_operativo))
             with p2:
                 new_max_pos = st.number_input("Max Posizioni Totali", min_value=1, max_value=20, value=int(cfg.get("max_positions", 5)), step=1, key=f"os_maxp_{conto_selezionato}", disabled=(not is_operativo))
                 new_max_dir = st.number_input("Max Stessa Direzione", min_value=1, max_value=10, value=int(cfg.get("max_same_direction", 3)), step=1, key=f"os_maxd_{conto_selezionato}", disabled=(not is_operativo))
-                new_max_ntot = st.number_input("Cap Nozionale Tot (%)", min_value=50.0, max_value=2000.0, value=float(cfg.get("max_total_notional_pct", 500.0)), step=25.0, format="%.0f", key=f"os_mntot_{conto_selezionato}", disabled=(not is_operativo))
+                new_max_mpos = st.number_input("Max Margine/Pos (%)", min_value=5.0, max_value=100.0, value=float(cfg.get("max_margin_per_pos_pct", 35.0)), step=5.0, format="%.0f", key=f"os_mmpos_{conto_selezionato}", disabled=(not is_operativo))
             with p3:
                 new_stop_m = st.number_input("Stop (x Range)", min_value=0.1, max_value=3.0, value=float(strat.get("stop_range_mult", 0.5)), step=0.1, format="%.2f", key=f"os_stopm_{conto_selezionato}", disabled=(not is_operativo))
                 new_tgt_r = st.number_input("Target (multiplo R)", min_value=0.5, max_value=10.0, value=float(strat.get("target_r", 2.0)), step=0.25, format="%.2f", key=f"os_tgtr_{conto_selezionato}", disabled=(not is_operativo))
@@ -304,11 +314,11 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
             st.markdown("#### 🌍 Strumenti Abilitati (Indici, Gold & FX)")
             updated_markets = []
             for idx_m, m in enumerate(markets):
-                mc1, mc2, mc3, mc4, mc5, mc6 = st.columns([1.6, 1.3, 0.8, 0.8, 1.0, 1.0], vertical_alignment="center")
+                mc1, mc2, mc3, mc4, mc5, mc6, mc7 = st.columns([1.5, 1.1, 0.75, 0.75, 0.85, 0.85, 0.95], vertical_alignment="center")
                 with mc1:
                     en_m = st.checkbox(f"{m['name']} ({m.get('asset_class', 'INDEX')})", value=bool(m.get("enabled", False)), key=f"os_m_en_{conto_selezionato}_{idx_m}", disabled=(not is_operativo))
                 with mc2:
-                    st.caption(f"`{m['epic']}`")
+                    st.caption(f"`{m['epic']}` · {m.get('margin_pct', 5.0)}%")
                 with mc3:
                     sh_m = st.number_input("Start h", min_value=0, max_value=22, value=int(m.get("range_start_hour_rome", 9)), step=1, key=f"os_m_sh_{conto_selezionato}_{idx_m}", disabled=(not is_operativo))
                 with mc4:
@@ -316,21 +326,24 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                 with mc5:
                     minz_m = st.number_input("Min Size", min_value=0.1, max_value=50.0, value=float(m.get("min_size", 1.0)), step=0.1, format="%.1f", key=f"os_m_mz_{conto_selezionato}_{idx_m}", disabled=(not is_operativo))
                 with mc6:
+                    maxz_m = st.number_input("Max Size (0=∞)", min_value=0.0, max_value=200.0, value=max(0.0, float(m.get("max_size", 0.0) or 0.0)), step=0.5, format="%.1f", key=f"os_m_xz_{conto_selezionato}_{idx_m}", disabled=(not is_operativo))
+                with mc7:
                     ms_m = st.number_input("Min Stop IG", min_value=0.0, value=float(m.get("min_stop_dist", 0.0)), step=0.5 if float(m.get("pip_value", 1.0)) >= 0.01 else 0.0001, format="%.4f" if float(m.get("pip_value", 1.0)) < 0.01 else "%.1f", key=f"os_m_ms_{conto_selezionato}_{idx_m}", disabled=(not is_operativo))
                 m_new = dict(m)
                 m_new["enabled"] = bool(en_m)
                 m_new["range_start_hour_rome"] = int(sh_m)
                 m_new["eod_hour_rome"] = max(int(sh_m) + 2, int(eh_m))
                 m_new["min_size"] = float(minz_m)
+                m_new["max_size"] = 0.0 if float(maxz_m) <= 0 else max(float(minz_m), float(maxz_m))
                 m_new["min_stop_dist"] = float(ms_m)
                 updated_markets.append(m_new)
 
             if st.button("💾 Salva Parametri e Strumenti OneShot", key=f"os_save_cfg_{conto_selezionato}", type="primary", disabled=(not is_operativo)):
-                cfg["schema_version"] = 4
+                cfg["schema_version"] = 6
                 cfg["capital_eur"] = float(new_cap)
                 cfg["risk_per_trade_pct"] = float(new_risk)
-                cfg["max_notional_per_pos_pct"] = float(new_max_npos)
-                cfg["max_total_notional_pct"] = float(new_max_ntot)
+                cfg["max_total_margin_pct"] = float(new_max_mtot)
+                cfg["max_margin_per_pos_pct"] = float(new_max_mpos)
                 cfg["max_positions"] = int(new_max_pos)
                 cfg["max_same_direction"] = int(new_max_dir)
                 cfg["strategy"]["stop_range_mult"] = float(new_stop_m)
@@ -341,6 +354,7 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                 cfg["markets"] = updated_markets
                 state["config"] = cfg
                 state["capital_eur"] = float(new_cap)
+                state["peak_equity_eur"] = round(float(new_cap) + max(0.0, pnl_real), 2)
                 salva_oneshot_state(conto_selezionato, state, bump_ui_seq=True)
                 st.success("✅ Configurazione OneShot salvata.")
                 st.rerun()

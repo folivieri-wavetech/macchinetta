@@ -183,8 +183,14 @@ class CoreEngine:
         self.signal_stop_price = None
         self.signal_candle_tk_active = False
         self.signal_stop_price_tk = None
-        self.core_ref_line = "KJ"
-        self.core_ref_value = None
+        if self.candles:
+            if self.current_tk is None:
+                self.current_tk = self._calculate_donchian(self.config.get("tk_periods", 21))
+            if self.current_kj is None:
+                self.current_kj = self._calculate_donchian(self.config.get("kj_periods", 55))
+        ref_line, ref_value = self._get_core_reference()
+        self.core_ref_line = ref_line
+        self.core_ref_value = ref_value
         self.core_candles_elapsed = 0
         sz_use = size_override if size_override is not None else self.config.get("size_i")
         pos = self.pm.open_core(current_price, sz_use, direction)
@@ -827,6 +833,8 @@ class CoreEngine:
             rev.update(extra)
         events.append(rev)
         self.current_direction = "FLAT"
+        self.core_ref_line = "KJ"
+        self.core_ref_value = None
         self.retracement_start_price = None
         self.core_candles_elapsed = 0
         return events
