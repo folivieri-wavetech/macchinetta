@@ -1,4 +1,5 @@
 import datetime
+import html
 import json
 import os
 import time
@@ -118,6 +119,197 @@ def _calcola_pnl_aperto_oneshot(positions: dict, markets_by_epic: dict, quotes_s
     return round(tot, 2)
 
 
+def _build_sintesi_strumenti_html(
+    enabled_markets: list[dict],
+    ranges: dict,
+    quotes_st: dict,
+    prezzi_live: dict,
+    positions: dict,
+    working_orders: dict,
+    closed_pf: list[dict],
+    markets_by_epic: dict,
+    eq_live: float,
+) -> str:
+    """Costruisce la tabella HTML compatta (100% width, zero scroll orizzontale) per Sintesi Strumenti."""
+    today_key, _ = rome_parts(time.time() * 1000.0)
+    pnl_oggi_by_ep = {}
+    trades_oggi_by_ep = {}
+    for c_tr in closed_pf:
+        ep_c = c_tr.get("epic")
+        ex_ts = c_tr.get("exit_ts")
+        if ep_c and ex_ts and rome_parts(ex_ts)[0] == today_key:
+            pnl_oggi_by_ep[ep_c] = pnl_oggi_by_ep.get(ep_c, 0.0) + float(c_tr.get("pnl_eur", 0.0) or 0.0)
+            trades_oggi_by_ep[ep_c] = trades_oggi_by_ep.get(ep_c, 0) + 1
+
+    wo_by_ep = {}
+    for wo_val in working_orders.values():
+        if isinstance(wo_val, dict) and wo_val.get("epic"):
+            wo_by_ep.setdefault(wo_val["epic"], []).append(wo_val)
+
+    rows_html = []
+    for idx_r, m in enumerate(enabled_markets):
+        ep = m["epic"]
+        rng = ranges.get(ep, {})
+        q_m = quotes_st.get(ep, {})
+        dec_m = int(m.get("decimali", 2) or 2)
+        tf_m = int(m.get("timeframe_hours", 1) or 1)
+        min_sz_m = float(m.get("min_size", 1.0) or 1.0)
+
+        bid_v = q_m.get("bid")
+        ask_v = q_m.get("ask") if q_m.get("ask") is not None else q_m.get("offer")
+        if bid_v and ask_v:
+            live_html = (
+                f"<div style='color:#e2e8f0; font-weight:600;'>B {float(bid_v):.{dec_m}f}</div>"
+                f"<div style='color:#94a3b8; font-size:0.68rem;'>A {float(ask_v):.{dec_m}f}</div>"
+            )
+        elif isinstance(prezzi_live.get(m["name"]), (int, float)):
+            live_html = f"<div style='color:#e2e8f0; font-weight:600;'>{float(prezzi_live[m['name']]):.{dec_m}f}</div>"
+        else:
+            live_html = "<span style='color:#64748b;'>-</span>"
+
+        if rng.get("low") is not None and rng.get("high") is not None:
+            r_lo = float(rng["low"])
+            r_hi = float(rng["high"])
+            w_pt = r_hi - r_lo
+            range_html = (
+                f"<div style='color:#e2e8f0;'>{r_lo:.{dec_m}f}–{r_hi:.{dec_m}f}</div>"
+                f"<div style='color:#94a3b8; font-size:0.68rem;'>{w_pt:.{min(dec_m, 2)}f} pt</div>"
+            )
+        else:
+            range_html = "<span style='color:#64748b;'>-</span>"
+
+        pos_m = positions.get(ep)
+        wo_list_m = wo_by_ep.get(ep, [])
+        row_bg = "rgba(255,255,255,0.02)" if idx_r % 2 == 0 else "transparent"
+
+        if pos_m:
+            is_long = pos_m.get("direction") == "LONG"
+            row_bg = "rgba(34, 197, 94, 0.08)" if is_long else "rgba(239, 68, 68, 0.08)"
+            dir_emoji = "🟢" if is_long else "🔴"
+            dir_col = "#4ade80" if is_long else "#f87171"
+            sl_v = float(pos_m.get("stop", 0.0) or 0.0)
+            tp_raw = pos_m.get("target")
+            tp_txt = f"{float(tp_raw):.{dec_m}f}" if tp_raw is not None else "EOD"
+            trail_txt = " · TRAIL" if pos_m.get("trail_active") else ""
+            stato_html = (
+                f"<div style='color:{dir_col}; font-weight:700;'>{dir_emoji} {html.escape(str(pos_m.get('direction', '')))} @ {float(pos_m.get('entry_fill', 0)):.{dec_m}f}</div>"
+                f"<div style='color:#94a3b8; font-size:0.68rem;'>SL {sl_v:.{dec_m}f} · TP {tp_txt}{trail_txt}</div>"
+            )
+
+            m_eur = pos_m.get("margin_eur")
+            if m_eur is None:
+                m_eur = float(pos_m.get("notional_eur", 0.0) or 0.0) * (float(m.get("margin_pct", 5.0) or 5.0) / 100.0)
+            m_pct_eq = (float(m_eur) / eq_live * 100.0) if eq_live > 0 else 0.0
+            ctr_marg_html = (
+                f"<div style='color:#f8fafc; font-weight:700;'>{float(pos_m.get('size', 0.0)):.1f} ctr</div>"
+                f"<div style='color:#38bdf8; font-size:0.68rem;'>{_fmt_eur(m_eur)} € ({m_pct_eq:.0f}%)</div>"
+            )
+
+            pnl_ep = _calcola_pnl_aperto_oneshot({ep: pos_m}, markets_by_epic, quotes_st, prezzi_live)
+            r_eur = float(pos_m.get("risk_eur", 0.0) or 0.0)
+            pnl_col = "#4ade80" if pnl_ep > 0 else ("#f87171" if pnl_ep < 0 else "#cbd5e1")
+            r_sub = f"<div style='color:{pnl_col}; font-size:0.68rem;'>{pnl_ep / r_eur:+.2f}R</div>" if r_eur > 0 else ""
+            pnl_live_html = f"<div style='color:{pnl_col}; font-weight:700;'>{'+' if pnl_ep > 0 else ''}{_fmt_eur(pnl_ep)} €</div>{r_sub}"
+        elif wo_list_m:
+            row_bg = "rgba(245, 158, 11, 0.07)"
+            wo_sorted = sorted(wo_list_m, key=lambda x: x.get("direction", ""))
+            if len(wo_sorted) == 1:
+                o0 = wo_sorted[0]
+                tp_o = f"{float(o0['target']):.{dec_m}f}" if o0.get("target") is not None else "EOD"
+                exp_s = _fmt_ts_rome(o0.get("expires_at"))[-5:] if o0.get("expires_at") else "-"
+                stato_html = (
+                    f"<div style='color:#fbbf24; font-weight:700;'>⏳ OCO {html.escape(str(o0.get('direction', '')))} @ {float(o0.get('boundary', 0)):.{dec_m}f}</div>"
+                    f"<div style='color:#94a3b8; font-size:0.68rem;'>SL {float(o0.get('stop', 0)):.{dec_m}f} · TP {tp_o} · {exp_s}</div>"
+                )
+            else:
+                sides_short = " / ".join(
+                    f"{'L' if o.get('direction') == 'LONG' else 'S'} {float(o.get('boundary', 0)):.{dec_m}f}"
+                    for o in wo_sorted
+                )
+                sl_short = " / ".join(f"{float(o.get('stop', 0)):.{dec_m}f}" for o in wo_sorted)
+                exp_s = _fmt_ts_rome(wo_sorted[0].get("expires_at"))[-5:] if wo_sorted[0].get("expires_at") else "-"
+                stato_html = (
+                    f"<div style='color:#fbbf24; font-weight:700;'>⏳ OCO {sides_short}</div>"
+                    f"<div style='color:#94a3b8; font-size:0.68rem;'>SL {sl_short} · {exp_s}</div>"
+                )
+            sz_vals = sorted({f"{float(o.get('size', 0.0)):.1f}" for o in wo_sorted})
+            m_wo = max(float(o.get("margin_eur", 0.0) or 0.0) for o in wo_sorted)
+            ctr_marg_html = (
+                f"<div style='color:#fde68a; font-weight:700;'>{' / '.join(sz_vals)} ctr</div>"
+                f"<div style='color:#94a3b8; font-size:0.68rem;'>~{_fmt_eur(m_wo)} € (attesa)</div>"
+            )
+            pnl_live_html = "<span style='color:#64748b;'>-</span>"
+        else:
+            raw_st = str(rng.get("status", "idle"))
+            if raw_st in ("done", "idle"):
+                stato_html = f"<span style='color:#94a3b8;'>⌛ Attesa barra H{tf_m}</span>"
+            elif raw_st in ("ambiguous", "missed"):
+                stato_html = "<span style='color:#94a3b8;'>⚪ Pausa (finestra saltata)</span>"
+            else:
+                stato_html = f"<span style='color:#94a3b8;'>{html.escape(raw_st)}</span>"
+            ctr_marg_html = "<span style='color:#64748b;'>-</span>"
+            pnl_live_html = "<span style='color:#64748b;'>-</span>"
+
+        n_tr_ep = trades_oggi_by_ep.get(ep, 0)
+        if n_tr_ep > 0:
+            p_og = pnl_oggi_by_ep.get(ep, 0.0)
+            og_col = "#4ade80" if p_og > 0 else ("#f87171" if p_og < 0 else "#cbd5e1")
+            pnl_og_html = (
+                f"<div style='color:{og_col}; font-weight:700;'>{'+' if p_og > 0 else ''}{_fmt_eur(p_og)} €</div>"
+                f"<div style='color:#94a3b8; font-size:0.68rem;'>{n_tr_ep} trade</div>"
+            )
+        else:
+            pnl_og_html = "<span style='color:#64748b;'>-</span>"
+
+        sh_m = int(m.get("range_start_hour_rome", 9) or 0)
+        eh_m = int(m.get("eod_hour_rome", 17) or 0)
+        mkt_html = (
+            f"<div style='color:#f8fafc; font-weight:700;'>{html.escape(m['name'])}</div>"
+            f"<div style='color:#94a3b8; font-size:0.68rem;'>H{tf_m} · {sh_m:02d}-{eh_m:02d} · min {min_sz_m:g}</div>"
+        )
+
+        rows_html.append(
+            f"<tr style='background:{row_bg}; border-bottom:1px solid rgba(255,255,255,0.06);'>"
+            f"<td style='padding:7px 8px; text-align:left; vertical-align:middle;'>{mkt_html}</td>"
+            f"<td style='padding:7px 8px; text-align:left; vertical-align:middle;'>{stato_html}</td>"
+            f"<td style='padding:7px 8px; text-align:center; vertical-align:middle;'>{ctr_marg_html}</td>"
+            f"<td style='padding:7px 6px; text-align:center; vertical-align:middle;'>{live_html}</td>"
+            f"<td style='padding:7px 6px; text-align:center; vertical-align:middle;'>{range_html}</td>"
+            f"<td style='padding:7px 8px; text-align:right; vertical-align:middle;'>{pnl_live_html}</td>"
+            f"<td style='padding:7px 8px; text-align:right; vertical-align:middle;'>{pnl_og_html}</td>"
+            "</tr>"
+        )
+
+    return (
+        "<table style='width:100%; border-collapse:collapse; table-layout:fixed; "
+        "background:#0f172a; border:1px solid rgba(255,255,255,0.08); border-radius:6px; "
+        "overflow:hidden; font-family:-apple-system,BlinkMacSystemFont,sans-serif; font-size:0.75rem;'>"
+        "<colgroup>"
+        "<col style='width:14%;'>"
+        "<col style='width:23%;'>"
+        "<col style='width:16%;'>"
+        "<col style='width:12%;'>"
+        "<col style='width:15%;'>"
+        "<col style='width:10%;'>"
+        "<col style='width:10%;'>"
+        "</colgroup>"
+        "<thead>"
+        "<tr style='background:#1e293b; color:#cbd5e1; border-bottom:1px solid #334155; "
+        "font-size:0.70rem; text-transform:uppercase; letter-spacing:0.03em;'>"
+        "<th style='padding:6px 8px; text-align:left;'>Strumento</th>"
+        "<th style='padding:6px 8px; text-align:left;'>Stato Live</th>"
+        "<th style='padding:6px 8px; text-align:center;'>Contratti / Margine</th>"
+        "<th style='padding:6px 6px; text-align:center;'>Bid / Ask</th>"
+        "<th style='padding:6px 6px; text-align:center;'>Range B1</th>"
+        "<th style='padding:6px 8px; text-align:right;'>P/L Live</th>"
+        "<th style='padding:6px 8px; text-align:right;'>P/L Oggi</th>"
+        "</tr>"
+        "</thead>"
+        f"<tbody>{''.join(rows_html)}</tbody>"
+        "</table>"
+    )
+
+
 def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
     """Renderizza la tab isolata OneShot (strategia ORB B1 in Simulazione Ombra + Backtest)."""
 
@@ -226,95 +418,20 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
             st.markdown("#### 📊 Sintesi Strumenti")
             ranges = state.get("ranges", {}) or {}
             quotes_st = state.get("quotes", {}) or {}
-            today_key, _ = rome_parts(time.time() * 1000.0)
-            pnl_oggi_by_ep = {}
-            trades_oggi_by_ep = {}
-            for c_tr in closed_pf:
-                ep_c = c_tr.get("epic")
-                ex_ts = c_tr.get("exit_ts")
-                if ep_c and ex_ts and rome_parts(ex_ts)[0] == today_key:
-                    pnl_oggi_by_ep[ep_c] = pnl_oggi_by_ep.get(ep_c, 0.0) + float(c_tr.get("pnl_eur", 0.0) or 0.0)
-                    trades_oggi_by_ep[ep_c] = trades_oggi_by_ep.get(ep_c, 0) + 1
-
-            wo_by_ep = {}
-            for wo_val in working_orders.values():
-                if isinstance(wo_val, dict) and wo_val.get("epic"):
-                    wo_by_ep.setdefault(wo_val["epic"], []).append(wo_val)
-
-            rows_mkt = []
-            for m in enabled_markets:
-                ep = m["epic"]
-                rng = ranges.get(ep, {})
-                q_m = quotes_st.get(ep, {})
-                dec_m = int(m.get("decimali", 2) or 2)
-                tf_m = int(m.get("timeframe_hours", 1) or 1)
-                live_s = f"{q_m['bid']:.{dec_m}f} / {q_m['ask']:.{dec_m}f}" if (q_m.get("bid") and q_m.get("ask")) else (
-                    f"{float(prezzi_live[m['name']]):.{dec_m}f}" if isinstance(prezzi_live.get(m["name"]), (int, float)) else "-"
-                )
-                if rng.get("low") is not None and rng.get("high") is not None:
-                    w_pt = float(rng["high"]) - float(rng["low"])
-                    range_s = f"{float(rng['low']):.{dec_m}f} - {float(rng['high']):.{dec_m}f} ({w_pt:.{min(dec_m, 2)}f})"
-                else:
-                    range_s = "-"
-
-                pos_m = positions.get(ep)
-                wo_list_m = wo_by_ep.get(ep, [])
-                if pos_m:
-                    dir_emoji = "🟢" if pos_m.get("direction") == "LONG" else "🔴"
-                    st_lbl = f"{dir_emoji} {pos_m.get('direction')} @ {float(pos_m.get('entry_fill', 0)):.{dec_m}f}"
-                    sz_s = f"{float(pos_m.get('size', 0.0)):.1f}"
-                    m_eur = pos_m.get("margin_eur")
-                    if m_eur is None:
-                        m_eur = float(pos_m.get("notional_eur", 0.0) or 0.0) * (float(m.get("margin_pct", 5.0) or 5.0) / 100.0)
-                    m_pct_eq = (float(m_eur) / eq_live * 100.0) if eq_live > 0 else 0.0
-                    marg_s = f"{_fmt_eur(m_eur)} € ({m_pct_eq:.0f}%)"
-                    pnl_ep = _calcola_pnl_aperto_oneshot({ep: pos_m}, markets_by_epic, quotes_st, prezzi_live)
-                    r_eur = float(pos_m.get("risk_eur", 0.0) or 0.0)
-                    r_s = f" ({pnl_ep / r_eur:+.2f}R)" if r_eur > 0 else ""
-                    pnl_live_s = f"{'+' if pnl_ep > 0 else ''}{_fmt_eur(pnl_ep)} €{r_s}"
-                elif wo_list_m:
-                    sides_txt = " / ".join(
-                        f"{o.get('direction')} @ {float(o.get('boundary', 0)):.{dec_m}f}"
-                        for o in sorted(wo_list_m, key=lambda x: x.get("direction", ""))
+            if enabled_markets:
+                st.html(
+                    _build_sintesi_strumenti_html(
+                        enabled_markets=enabled_markets,
+                        ranges=ranges,
+                        quotes_st=quotes_st,
+                        prezzi_live=prezzi_live,
+                        positions=positions,
+                        working_orders=working_orders,
+                        closed_pf=closed_pf,
+                        markets_by_epic=markets_by_epic,
+                        eq_live=eq_live,
                     )
-                    st_lbl = f"⏳ OCO {sides_txt}"
-                    sz_vals = sorted({f"{float(o.get('size', 0.0)):.1f}" for o in wo_list_m})
-                    sz_s = " / ".join(sz_vals)
-                    m_wo = max(float(o.get("margin_eur", 0.0) or 0.0) for o in wo_list_m)
-                    marg_s = f"~{_fmt_eur(m_wo)} € (attesa)"
-                    pnl_live_s = "-"
-                else:
-                    raw_st = str(rng.get("status", "idle"))
-                    if raw_st in ("done", "idle"):
-                        st_lbl = f"⌛ Attesa barra H{tf_m}"
-                    elif raw_st in ("ambiguous", "missed"):
-                        st_lbl = "⚪ Pausa (finestra saltata)"
-                    else:
-                        st_lbl = raw_st
-                    sz_s = "-"
-                    marg_s = "-"
-                    pnl_live_s = "-"
-
-                n_tr_ep = trades_oggi_by_ep.get(ep, 0)
-                if n_tr_ep > 0:
-                    p_og = pnl_oggi_by_ep.get(ep, 0.0)
-                    pnl_og_s = f"{'+' if p_og > 0 else ''}{_fmt_eur(p_og)} € ({n_tr_ep}T)"
-                else:
-                    pnl_og_s = "-"
-
-                rows_mkt.append({
-                    "Strumento": m["name"],
-                    "TF · Orario": f"H{tf_m} · {m['range_start_hour_rome']:02d}-{m['eod_hour_rome']:02d}",
-                    "Stato Live": st_lbl,
-                    "Contratti": sz_s,
-                    "Margine €": marg_s,
-                    "Quote Live": live_s,
-                    f"Range B1": range_s,
-                    "P/L Live €": pnl_live_s,
-                    "P/L Oggi €": pnl_og_s,
-                })
-            if rows_mkt:
-                st.dataframe(pd.DataFrame(rows_mkt), use_container_width=True, hide_index=True)
+                )
             else:
                 st.info("Nessuno strumento abilitato al momento in Parametri & Strumenti.")
 
