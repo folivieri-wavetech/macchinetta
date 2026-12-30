@@ -4395,12 +4395,44 @@ else:
                                         pos_i_mem = dati_salvati.get("posizioni_incr", [])
                                         dec_it = CONFIG_STRUMENTI.get(nome, {}).get("decimali", 2)
                                         
+                                        def _invia_ntfy_stop_trend(titolo_t: str, msg_t: str) -> None:
+                                            try:
+                                                env_p_t = os.path.join(conto_selezionato, ".env")
+                                                if not os.path.exists(env_p_t):
+                                                    env_p_t = ".env"
+                                                topic_t = dotenv_values(env_p_t).get("NTFY_TOPIC")
+                                                if not topic_t:
+                                                    return
+                                                try:
+                                                    from Sistema.notifiche_manager import invia_notifica as invia_notifica_centralizzata
+                                                    invia_notifica_centralizzata(
+                                                        topic=topic_t,
+                                                        titolo=titolo_t,
+                                                        messaggio=msg_t,
+                                                        tags="octagonal_sign",
+                                                        prioritario=True,
+                                                        prefisso_conto=conto_selezionato,
+                                                    )
+                                                except Exception:
+                                                    t_now = now_it().strftime("%H:%M:%S")
+                                                    requests.post(
+                                                        f"https://ntfy.sh/{topic_t}",
+                                                        data=f"[{t_now}] {msg_t}".encode("utf-8"),
+                                                        headers={"Title": f"[{conto_selezionato}] {titolo_t}".encode("utf-8"), "Tags": "octagonal_sign"},
+                                                        timeout=5,
+                                                    )
+                                            except Exception:
+                                                pass
+
+                                        tf_lbl_t = tf_map.get(dati_salvati.get("timeframe", "HOUR"), dati_salvati.get("timeframe", "H1"))
                                         if isinstance(closed_items, list) and closed_items:
                                             for it in closed_items:
                                                 sz_it = it.get("size", 1)
                                                 sz_int = int(sz_it) if sz_it == int(sz_it) else sz_it
                                                 px_c = it.get("close_level", 0.0)
-                                                pnl_it = it.get("pnl_eur", 0.0)
+                                                px_c_f = float(px_c or 0.0)
+                                                px_str = f" @ {px_c_f:.{dec_it}f}" if px_c_f > 0 else ""
+                                                pnl_it = float(it.get("pnl_eur", 0.0) or 0.0)
                                                 sign_p = "+" if pnl_it >= 0 else ""
                                                 
                                                 is_core = True
@@ -4421,70 +4453,30 @@ else:
                                                         trade_dict={
                                                             "time_close": now_it().strftime("%Y-%m-%d %H:%M:%S"),
                                                             "instrument": nome,
-                                                            "direction": it.get("direction", "BUY" if "LONG" in label_tipo else "SELL"),
+                                                            "direction": it.get("direction", "BUY" if direzione == "LONG" else "SELL"),
                                                             "contracts": float(sz_it),
                                                             "open_price": float(it.get("open_level", 0.0) or 0.0),
-                                                            "close_price": float(px_c or 0.0),
-                                                            "pnl_eur": round(float(pnl_it or 0.0), 2),
+                                                            "close_price": px_c_f,
+                                                            "pnl_eur": round(pnl_it, 2),
                                                             "deal_id": it.get("deal_id", "--"),
                                                             "reason": f"STOP MANUALE {label_tipo}".strip()
                                                         }
                                                     )
                                                 except Exception:
                                                     pass
-                                                try:
-                                                    scrivi_log(f"[{nome}] 🛑 STOP MANUALE: Chiusa posizione {label_tipo}{px_str} [PnL: {sign_p}{pnl_it:.0f} €]", conto=conto_selezionato)
-                                                except Exception:
-                                                    pass
-
-                                                # Notifica Push NTFY chiusura Trend
-                                                try:
-                                                    env_p_t = os.path.join(conto_selezionato, ".env")
-                                                    if not os.path.exists(env_p_t): env_p_t = ".env"
-                                                    cfg_env_t = dotenv_values(env_p_t)
-                                                    topic_t = cfg_env_t.get("NTFY_TOPIC")
-                                                    if topic_t:
-                                                        tf_lbl_t = format_tf_label(dati_salvati.get("timeframe", "H1"))
-                                                        body_ntfy_t = f"[{nome}] STOP MANUALE {label_tipo}({sz_int}c){px_str} [PnL: {sign_p}{pnl_it:.0f} €] ➡️ FLAT"
-                                                        from Sistema.notifiche_manager import invia_notifica as invia_notifica_centralizzata
-                                                        invia_notifica_centralizzata(
-                                                            topic=topic_t,
-                                                            titolo=f"🛑 STOP MANUALE TREND: {nome} {tf_lbl_t}",
-                                                            messaggio=body_ntfy_t,
-                                                            tags="octagonal_sign",
-                                                            prioritario=True,
-                                                            prefisso_conto=conto_selezionato
-                                                        )
-                                                except Exception:
-                                                    pass
+                                                scrivi_console_log(f"[{nome}] 🛑 STOP MANUALE: Chiusa posizione {label_tipo}{px_str} [PnL: {sign_p}{pnl_it:.0f} €]", conto=conto_selezionato)
+                                                _invia_ntfy_stop_trend(
+                                                    f"🛑 STOP MANUALE TREND: {nome} {tf_lbl_t}",
+                                                    f"[{nome}] STOP MANUALE {label_tipo}({sz_int}c){px_str} [PnL: {sign_p}{pnl_it:.0f} €] ➡️ FLAT",
+                                                )
                                         else:
                                             msg_stop = f"[{ora_str}] 🛑 STOP: Spento e chiuso su IG ({msg_ig})"
                                             storico.append(msg_stop)
-                                            try:
-                                                scrivi_log(f"[{nome}] 🛑 STOP MANUALE: Spento e chiuso su IG ({msg_ig})", conto=conto_selezionato)
-                                            except Exception:
-                                                pass
-
-                                            # Notifica Push NTFY stop generico
-                                            try:
-                                                env_p_t = os.path.join(conto_selezionato, ".env")
-                                                if not os.path.exists(env_p_t): env_p_t = ".env"
-                                                cfg_env_t = dotenv_values(env_p_t)
-                                                topic_t = cfg_env_t.get("NTFY_TOPIC")
-                                                if topic_t:
-                                                    tf_lbl_t = format_tf_label(dati_salvati.get("timeframe", "H1"))
-                                                    body_ntfy_t = f"[{nome}] STOP MANUALE: Spento e chiuso su IG ({msg_ig}) ➡️ FLAT"
-                                                    from Sistema.notifiche_manager import invia_notifica as invia_notifica_centralizzata
-                                                    invia_notifica_centralizzata(
-                                                        topic=topic_t,
-                                                        titolo=f"🛑 STOP MANUALE TREND: {nome} {tf_lbl_t}",
-                                                        messaggio=body_ntfy_t,
-                                                        tags="octagonal_sign",
-                                                        prioritario=True,
-                                                        prefisso_conto=conto_selezionato
-                                                    )
-                                            except Exception:
-                                                pass
+                                            scrivi_console_log(f"[{nome}] 🛑 STOP MANUALE: Spento e chiuso su IG ({msg_ig})", conto=conto_selezionato)
+                                            _invia_ntfy_stop_trend(
+                                                f"🛑 STOP MANUALE TREND: {nome} {tf_lbl_t}",
+                                                f"[{nome}] STOP MANUALE: Spento e chiuso su IG ({msg_ig}) ➡️ FLAT",
+                                            )
                                         memoria_attuale[nome] = {
                                             **dati_salvati, 
                                             "attivo": False,
