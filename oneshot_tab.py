@@ -226,32 +226,92 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
             st.markdown("#### 📊 Sintesi Strumenti")
             ranges = state.get("ranges", {}) or {}
             quotes_st = state.get("quotes", {}) or {}
+            today_key, _ = rome_parts(time.time() * 1000.0)
+            pnl_oggi_by_ep = {}
+            trades_oggi_by_ep = {}
+            for c_tr in closed_pf:
+                ep_c = c_tr.get("epic")
+                ex_ts = c_tr.get("exit_ts")
+                if ep_c and ex_ts and rome_parts(ex_ts)[0] == today_key:
+                    pnl_oggi_by_ep[ep_c] = pnl_oggi_by_ep.get(ep_c, 0.0) + float(c_tr.get("pnl_eur", 0.0) or 0.0)
+                    trades_oggi_by_ep[ep_c] = trades_oggi_by_ep.get(ep_c, 0) + 1
+
+            wo_by_ep = {}
+            for wo_val in working_orders.values():
+                if isinstance(wo_val, dict) and wo_val.get("epic"):
+                    wo_by_ep.setdefault(wo_val["epic"], []).append(wo_val)
+
             rows_mkt = []
             for m in enabled_markets:
                 ep = m["epic"]
                 rng = ranges.get(ep, {})
                 q_m = quotes_st.get(ep, {})
                 dec_m = int(m.get("decimali", 2) or 2)
+                tf_m = int(m.get("timeframe_hours", 1) or 1)
                 live_s = f"{q_m['bid']:.{dec_m}f} / {q_m['ask']:.{dec_m}f}" if (q_m.get("bid") and q_m.get("ask")) else (
                     f"{float(prezzi_live[m['name']]):.{dec_m}f}" if isinstance(prezzi_live.get(m["name"]), (int, float)) else "-"
                 )
-                range_s = f"{float(rng['low']):.{dec_m}f} - {float(rng['high']):.{dec_m}f}" if (rng.get("low") is not None and rng.get("high") is not None) else "-"
-                st_lbl = rng.get("status", "idle")
-                if ep in positions:
-                    st_lbl = f"IN POS ({positions[ep]['direction']})"
+                if rng.get("low") is not None and rng.get("high") is not None:
+                    w_pt = float(rng["high"]) - float(rng["low"])
+                    range_s = f"{float(rng['low']):.{dec_m}f} - {float(rng['high']):.{dec_m}f} ({w_pt:.{min(dec_m, 2)}f})"
+                else:
+                    range_s = "-"
+
+                pos_m = positions.get(ep)
+                wo_list_m = wo_by_ep.get(ep, [])
+                if pos_m:
+                    dir_emoji = "🟢" if pos_m.get("direction") == "LONG" else "🔴"
+                    st_lbl = f"{dir_emoji} {pos_m.get('direction')} @ {float(pos_m.get('entry_fill', 0)):.{dec_m}f}"
+                    sz_s = f"{float(pos_m.get('size', 0.0)):.1f}"
+                    m_eur = pos_m.get("margin_eur")
+                    if m_eur is None:
+                        m_eur = float(pos_m.get("notional_eur", 0.0) or 0.0) * (float(m.get("margin_pct", 5.0) or 5.0) / 100.0)
+                    m_pct_eq = (float(m_eur) / eq_live * 100.0) if eq_live > 0 else 0.0
+                    marg_s = f"{_fmt_eur(m_eur)} € ({m_pct_eq:.0f}%)"
+                    pnl_ep = _calcola_pnl_aperto_oneshot({ep: pos_m}, markets_by_epic, quotes_st, prezzi_live)
+                    r_eur = float(pos_m.get("risk_eur", 0.0) or 0.0)
+                    r_s = f" ({pnl_ep / r_eur:+.2f}R)" if r_eur > 0 else ""
+                    pnl_live_s = f"{'+' if pnl_ep > 0 else ''}{_fmt_eur(pnl_ep)} €{r_s}"
+                elif wo_list_m:
+                    sides_txt = " / ".join(
+                        f"{o.get('direction')} @ {float(o.get('boundary', 0)):.{dec_m}f}"
+                        for o in sorted(wo_list_m, key=lambda x: x.get("direction", ""))
+                    )
+                    st_lbl = f"⏳ OCO {sides_txt}"
+                    sz_vals = sorted({f"{float(o.get('size', 0.0)):.1f}" for o in wo_list_m})
+                    sz_s = " / ".join(sz_vals)
+                    m_wo = max(float(o.get("margin_eur", 0.0) or 0.0) for o in wo_list_m)
+                    marg_s = f"~{_fmt_eur(m_wo)} € (attesa)"
+                    pnl_live_s = "-"
+                else:
+                    raw_st = str(rng.get("status", "idle"))
+                    if raw_st in ("done", "idle"):
+                        st_lbl = f"⌛ Attesa barra H{tf_m}"
+                    elif raw_st in ("ambiguous", "missed"):
+                        st_lbl = "⚪ Pausa (finestra saltata)"
+                    else:
+                        st_lbl = raw_st
+                    sz_s = "-"
+                    marg_s = "-"
+                    pnl_live_s = "-"
+
+                n_tr_ep = trades_oggi_by_ep.get(ep, 0)
+                if n_tr_ep > 0:
+                    p_og = pnl_oggi_by_ep.get(ep, 0.0)
+                    pnl_og_s = f"{'+' if p_og > 0 else ''}{_fmt_eur(p_og)} € ({n_tr_ep}T)"
+                else:
+                    pnl_og_s = "-"
+
                 rows_mkt.append({
                     "Strumento": m["name"],
-                    "EPIC IG": f"{ep} ({m.get('currency', 'EUR')})",
-                    "TF": f"H{int(m.get('timeframe_hours', 1) or 1)}",
-                    "Sessione (Roma)": f"{m['range_start_hour_rome']:02d}:00 - {m['eod_hour_rome']:02d}:00",
-                    "Min / Max Size": "{} / {}".format(
-                        m.get("min_size", 1.0),
-                        "Libero" if float(m.get("max_size", 0.0) or 0.0) <= 0 else m.get("max_size"),
-                    ),
-                    "Min Stop IG": f"{m['min_stop_dist']}",
+                    "TF · Orario": f"H{tf_m} · {m['range_start_hour_rome']:02d}-{m['eod_hour_rome']:02d}",
+                    "Stato Live": st_lbl,
+                    "Contratti": sz_s,
+                    "Margine €": marg_s,
                     "Quote Live": live_s,
-                    "Range B1": range_s,
-                    "Stato": st_lbl,
+                    f"Range B1": range_s,
+                    "P/L Live €": pnl_live_s,
+                    "P/L Oggi €": pnl_og_s,
                 })
             if rows_mkt:
                 st.dataframe(pd.DataFrame(rows_mkt), use_container_width=True, hide_index=True)
@@ -268,7 +328,9 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                     r_wo.append({
                         "Strumento": o.get("name", ""),
                         "Dir": o.get("direction", ""),
-                        "Size": o.get("size", 0),
+                        "Contratti": o.get("size", 0),
+                        "Margine ~€": f"~{_fmt_eur(o.get('margin_eur', 0.0))} €",
+                        "Rischio €": f"{_fmt_eur(o.get('risk_eur', 0.0))} €",
                         "Livello": f"{float(o.get('boundary', 0)):.{dec_o}f}",
                         "SL": f"{float(o.get('stop', 0)):.{dec_o}f}",
                         "TP": f"{float(o.get('target', 0)):.{dec_o}f}" if o.get("target") is not None else "-",
@@ -285,6 +347,11 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                     mkt = markets_by_epic.get(ep, {})
                     dec_p = int(mkt.get("decimali", 2))
                     pnl_p = _calcola_pnl_aperto_oneshot({ep: p}, markets_by_epic, quotes_st, prezzi_live)
+                    r_p = float(p.get("risk_eur", 0.0) or 0.0)
+                    r_mult_s = f" ({pnl_p / r_p:+.2f}R)" if r_p > 0 else ""
+                    m_p = p.get("margin_eur")
+                    if m_p is None:
+                        m_p = float(p.get("notional_eur", 0.0) or 0.0) * (float(mkt.get("margin_pct", 5.0) or 5.0) / 100.0)
                     exit_lbl = (
                         f"In corso (EOD {int(mkt.get('eod_hour_rome', 17)):02d}:00)"
                         if strat.get("respect_eod", True)
@@ -293,13 +360,15 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                     r_pos.append({
                         "Strumento": p.get("name", ""),
                         "Dir": p.get("direction", ""),
-                        "Size": p.get("size", 0),
+                        "Contratti": p.get("size", 0),
+                        "Margine €": f"{_fmt_eur(m_p)} €",
+                        "Rischio €": f"{_fmt_eur(r_p)} €",
                         "Ora Entrata": _fmt_ts_rome(p.get("entry_ts")),
                         "Ora Uscita": exit_lbl,
                         "Entry": f"{float(p.get('entry_fill', 0)):.{dec_p}f}",
                         "SL": f"{float(p.get('stop', 0)):.{dec_p}f}" + (" (TRAIL)" if p.get("trail_active") else ""),
                         "TP": f"{float(p.get('target', 0)):.{dec_p}f}" if p.get("target") is not None else "EOD",
-                        "P/L €": f"{pnl_p:+.2f}",
+                        "P/L €": f"{'+' if pnl_p > 0 else ''}{_fmt_eur(pnl_p)} €{r_mult_s}",
                     })
                 st.dataframe(pd.DataFrame(r_pos), use_container_width=True, hide_index=True)
 
