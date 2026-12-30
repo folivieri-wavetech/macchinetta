@@ -27,7 +27,12 @@ except ImportError:
 
 from dotenv import dotenv_values
 
-from macchinetta_trend.core_engine import CoreEngine, Candle, calcola_parametri_stop_tf
+from macchinetta_trend.core_engine import (
+    CoreEngine,
+    Candle,
+    calcola_parametri_stop_tf,
+    valuta_trigger_trend,
+)
 from macchinetta_trend.position_manager import PositionManager, Position
 from macchinetta_trend.ombra_manager import (
     carica_ombra,
@@ -3651,43 +3656,39 @@ def esegui_ciclo_trend():
         dec = CONFIG_STRUMENTI[nome]["decimali"]
         
         # -------------------------------------------------------------
-        # FASE 2-B: CONTROLLO ED ESECUZIONE TRIGGER CONDIZIONALE LIVE INTRACANDELA (BUY STOP / SELL STOP VIRTUALE)
+        # FASE 2-B: CONTROLLO ED ESECUZIONE TRIGGER CONDIZIONALE LIVE INTRACANDELA (STOP / LIMIT VIRTUALE)
         # -------------------------------------------------------------
         if trigger_attivo:
             trig_px = float(dati.get("trigger_start_prezzo", 0.0) or 0.0)
             trig_dir = (dati.get("trigger_start_direzione") or direzione or "LONG").upper()
+            trig_tipo = str(dati.get("trigger_start_tipo") or "STOP").upper()
+            if trig_tipo not in ("STOP", "LIMIT"):
+                trig_tipo = "STOP"
             check_px = live_px if (live_px and isinstance(live_px, (int, float))) else 0.0
 
-            cond_soddisfatta = False
-            if check_px > 0 and trig_px > 0:
+            cond_soddisfatta, trig_reason = valuta_trigger_trend(
+                direction=trig_dir,
+                trigger_tipo=trig_tipo,
+                trigger_price=trig_px,
+                live_price=check_px,
+                kj_val=kj_val,
+            )
+            if not cond_soddisfatta and check_px > 0 and trig_px > 0:
                 mult = CONFIG_STRUMENTI.get(nome, {}).get("moltiplicatore", 0.0001)
                 dist_kj_pip = abs(check_px - kj_val) / mult if (kj_val is not None and mult) else 0.0
-
-                if trig_dir == "SHORT":
-                    # SHORT (Sell Stop live): prezzo live <= trigger AND prezzo live <= Kijun
-                    kj_ok = (kj_val is None or check_px <= kj_val)
-                    if check_px <= trig_px and kj_ok:
-                        cond_soddisfatta = True
-                    else:
-                        ora_cur = time.time()
-                        if ora_cur - ULTIMO_LOG_ATTESA.get(f"{nome}_trig", 0) > 60:
-                            ULTIMO_LOG_ATTESA[f"{nome}_trig"] = ora_cur
-                            kj_txt = f"{kj_val:.{dec}f}" if kj_val is not None else "-"
-                            print_log(nome, f"⏳ Trigger SELL STOP in attesa {format_tf_label(tf)}: Prezzo live {check_px:.{dec}f} (Livello: {trig_px:.{dec}f}, KJ: {kj_txt}, Dist: {dist_kj_pip:.1f}p).")
-                elif trig_dir == "LONG":
-                    # LONG (Buy Stop live): prezzo live >= trigger AND prezzo live >= Kijun
-                    kj_ok = (kj_val is None or check_px >= kj_val)
-                    if check_px >= trig_px and kj_ok:
-                        cond_soddisfatta = True
-                    else:
-                        ora_cur = time.time()
-                        if ora_cur - ULTIMO_LOG_ATTESA.get(f"{nome}_trig", 0) > 60:
-                            ULTIMO_LOG_ATTESA[f"{nome}_trig"] = ora_cur
-                            kj_txt = f"{kj_val:.{dec}f}" if kj_val is not None else "-"
-                            print_log(nome, f"⏳ Trigger BUY STOP in attesa {format_tf_label(tf)}: Prezzo live {check_px:.{dec}f} (Livello: {trig_px:.{dec}f}, KJ: {kj_txt}, Dist: {dist_kj_pip:.1f}p).")
+                ora_cur = time.time()
+                if ora_cur - ULTIMO_LOG_ATTESA.get(f"{nome}_trig", 0) > 60:
+                    ULTIMO_LOG_ATTESA[f"{nome}_trig"] = ora_cur
+                    kj_txt = f"{kj_val:.{dec}f}" if kj_val is not None else "-"
+                    nota_kj = " [KJ bloccante]" if trig_reason == "waiting_kj" else ""
+                    print_log(
+                        nome,
+                        f"⏳ Trigger {trig_dir} {trig_tipo} in attesa {format_tf_label(tf)}: "
+                        f"Prezzo live {check_px:.{dec}f} (Livello: {trig_px:.{dec}f}, KJ: {kj_txt}, Dist: {dist_kj_pip:.1f}p){nota_kj}.",
+                    )
 
             if cond_soddisfatta:
-                print_log(nome, f"🎯 TRIGGER {trig_dir} COLPITO LIVE A {check_px:.{dec}f}! Avvio ordine Core a mercato...")
+                print_log(nome, f"🎯 TRIGGER {trig_dir} {trig_tipo} COLPITO LIVE A {check_px:.{dec}f}! Avvio ordine Core a mercato...")
                 engine.reset_anti_frullo()
                 pos = engine.start(check_px, trig_dir)
                 ok, real_lvl, deal_id = invia_ordine_mercato(nome, epic, valuta, trig_dir, size_i, headers, dec, etichetta="[CORE-TRIG]")
@@ -3699,7 +3700,8 @@ def esegui_ciclo_trend():
                     mult = CONFIG_STRUMENTI.get(nome, {}).get("moltiplicatore", 0.0001)
                     dist_kj_pip = abs(pos.entry_price - kj_val) / mult if (kj_val is not None and mult) else 0.0
                     dist_str = f" (Distanza KJ: {dist_kj_pip:.1f} pip)" if kj_val is not None else ""
-                    msg = f"🎯 Trigger Live Eseguito! Open Core {trig_dir} a {pos.entry_price:.{dec}f}{dist_str} [Livello Trigger: {trig_px:.{dec}f}]"
+                    side_ntfy = "BUY" if trig_dir == "LONG" else "SELL"
+                    msg = f"🎯 {side_ntfy} {trig_tipo} @ {pos.entry_price:.{dec}f}{dist_str} [Trigger: {trig_px:.{dec}f}]"
                     storico = dati.get("storico_wip_trend", [])
                     storico.append(f"[{ora_str}] {msg}")
                     aggiorna_memoria(nome, {
@@ -3720,6 +3722,7 @@ def esegui_ciclo_trend():
                         "trigger_start_attivo": False,
                         "trigger_start_prezzo": None,
                         "trigger_start_direzione": None,
+                        "trigger_start_tipo": None,
                         "trigger_start_tf": None,
                         "needs_manual_start": False,
                         "comando_reset": False,
@@ -3727,9 +3730,9 @@ def esegui_ciclo_trend():
                         "storico_wip_trend": storico[-30:],
                         **_af_state_dict(engine),
                     })
-                    print_log(nome, f"🎯 Trigger Live Eseguito! Open Core {trig_dir} a {pos.entry_price:.{dec}f}{dist_str}")
-                    body_ntfy = f"[{nome}] Trigger Eseguito Live: {trig_dir} a {pos.entry_price:.{dec}f}{dist_str} (Livello: {trig_px:.{dec}f})"
-                    invia_notifica(f"🎯 TRIGGER CORE LIVE {format_tf_label(tf)}", body_ntfy, "dart")
+                    print_log(nome, f"🎯 {side_ntfy} {trig_tipo} eseguito a {pos.entry_price:.{dec}f}{dist_str}.")
+                    body_ntfy = f"[{nome}] a {pos.entry_price:.{dec}f}{dist_str} (Trigger: {trig_px:.{dec}f})"
+                    invia_notifica(f"🎯 {side_ntfy} {trig_tipo} {format_tf_label(tf)}", body_ntfy, "dart")
                 else:
                     engine.reset()
                     aggiorna_memoria(nome, {
@@ -3737,10 +3740,11 @@ def esegui_ciclo_trend():
                         "stato": "FLAT",
                         "errore_avvio": True,
                         "trigger_start_attivo": False,
+                        "trigger_start_tipo": None,
                         "needs_manual_start": False,
-                        "msg_manuale": f"🛑 Errore invio ordine IG per Trigger {trig_dir}"
+                        "msg_manuale": f"🛑 Errore invio ordine IG per Trigger {trig_dir} {trig_tipo}"
                     })
-                    print_log(nome, f"🛑 Errore invio ordine IG per Trigger {trig_dir}")
+                    print_log(nome, f"🛑 Errore invio ordine IG per Trigger {trig_dir} {trig_tipo}")
                 continue
             else:
                 continue

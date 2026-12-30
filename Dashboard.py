@@ -68,7 +68,7 @@ def is_weekend_active():
 from dotenv import dotenv_values
 import plotly.graph_objects as go
 import numpy as np
-from macchinetta_trend.core_engine import calcola_parametri_stop_tf
+from macchinetta_trend.core_engine import calcola_parametri_stop_tf, valida_armamento_trigger_trend
 
 # --- CONFIGURAZIONI CENTRALI ---
 FILE_MEMORIA = "memoria_parametri.json"
@@ -3840,6 +3840,7 @@ else:
 
                 def _cb_annulla_trigger(c_sel, n_strum):
                     st.session_state[f"trig_px_{c_sel}_{n_strum}"] = ""
+                    st.session_state[f"trig_tipo_{c_sel}_{n_strum}"] = "STOP"
 
                 def _cb_toggle_flag_trend(c_sel, n_strum, s_key, m_key, default_v=True):
                     new_val = bool(st.session_state.get(s_key, default_v))
@@ -3986,17 +3987,15 @@ else:
                                     af_parts_ui.append(f"SL Iniziale: {float(af_esl_ui):.{dec}f}")
                                 st.markdown(f"<div style='font-size: 0.74rem; color: #FBBF24; margin-bottom: 4px;'>🛡️ <b>Anti-Frullo:</b> {' | '.join(af_parts_ui)}</div>", unsafe_allow_html=True)
                             
-                        # Lettura campo Prezzo Trigger
+                        # Lettura campo Prezzo Trigger e modalità STOP / LIMIT
                         trig_val_saved = dati_salvati.get("trigger_start_prezzo")
                         trig_default = f"{float(trig_val_saved):.{dec}f}" if (trig_val_saved is not None and trig_val_saved != "" and float(trig_val_saved) > 0) else ""
+                        trig_tipo_saved = str(dati_salvati.get("trigger_start_tipo", "STOP") or "STOP").upper()
+                        if trig_tipo_saved not in ("STOP", "LIMIT"):
+                            trig_tipo_saved = "STOP"
 
-                        # Placeholder dinamico: SELL STOP se Prezzo > KJ, BUY STOP se Prezzo < KJ
-                        if current_kj is not None and px_live is not None:
-                            trig_placeholder = "SELL STOP" if px_live > current_kj else ("BUY STOP" if px_live < current_kj else "BUY/SELL STOP")
-                        else:
-                            trig_placeholder = "BUY/SELL STOP"
-
-                        c_r1, c_r2, c_r3 = st.columns([1, 1, 1.2])
+                        trig_placeholder = "Livello..."
+                        c_r1, c_r2, c_r3, c_r4 = st.columns([0.9, 0.9, 1.15, 0.9])
                         with c_r1:
                             tf_map = {"HOUR": "H1", "HOUR_4": "H4", "DAY": "D1"}
                             tf_keys = list(tf_map.keys())
@@ -4005,7 +4004,16 @@ else:
                         with c_r2:
                             st.number_input("Entry Size", value=int(size_val), min_value=1, step=1, format="%d", key=f"sz_{conto_selezionato}_{nome}", disabled=(not is_operativo))
                         with c_r3:
-                            trig_input_str = st.text_input("Prezzo Trigger", value=trig_default, placeholder=trig_placeholder, key=f"trig_px_{conto_selezionato}_{nome}", help="Prezzo per stop virtuale a chiusura candela. Vuoto = ingresso a mercato immediato.", disabled=(not is_operativo))
+                            trig_input_str = st.text_input("Prezzo Trigger", value=trig_default, placeholder=trig_placeholder, key=f"trig_px_{conto_selezionato}_{nome}", help="Livello di ingresso live intracandela (rispettando KJ55). Vuoto = avvio immediato.", disabled=(not is_operativo))
+                        with c_r4:
+                            trig_tipo_sel = st.selectbox(
+                                "Tipo",
+                                ["STOP", "LIMIT"],
+                                index=(1 if trig_tipo_saved == "LIMIT" else 0),
+                                key=f"trig_tipo_{conto_selezionato}_{nome}",
+                                disabled=(not is_operativo),
+                                help="STOP: breakout oltre il livello (BUY sopra live, SELL sotto live). LIMIT: rimbalzo/ritracciamento (BUY sotto live, SELL sopra live).",
+                            )
 
                         # Parsing dinamico input trigger
                         trig_input_clean = str(trig_input_str or "").strip().replace(",", ".")
@@ -4055,8 +4063,10 @@ else:
                                     up_save.update(_TREND_REF_RESET_FIELDS)
                                 if has_trigger_input:
                                     up_save["trigger_start_prezzo"] = trig_px_val
+                                    up_save["trigger_start_tipo"] = trig_tipo_sel
                                 elif not is_trig_attivo:
                                     up_save["trigger_start_prezzo"] = None
+                                    up_save["trigger_start_tipo"] = None
                                 memoria_attuale[nome] = up_save
                                 salva_memoria_trend(conto_selezionato, memoria_attuale)
                                 st.rerun()
@@ -4100,14 +4110,18 @@ else:
                                 # Visualizzazione TRIGGER ATTIVO con pulsante di annullamento
                                 tr_p_att = float(dati_salvati.get("trigger_start_prezzo", 0.0) or 0.0)
                                 tr_d_att = dati_salvati.get("trigger_start_direzione", "")
+                                tr_tipo_att = str(dati_salvati.get("trigger_start_tipo", "STOP") or "STOP").upper()
+                                if tr_tipo_att not in ("STOP", "LIMIT"):
+                                    tr_tipo_att = "STOP"
                                 tr_tf_raw = dati_salvati.get("trigger_start_tf", tf_val)
                                 tr_tf_lbl = tf_map.get(tr_tf_raw, "H1")
-                                comp_sym = "&gt;=" if tr_d_att == "LONG" else "&lt;="
-                                filtro_h1_str = " (Filtro H1: 5 &lt; Dist KJ &lt; 25 pip)" if tr_tf_lbl == "H1" else ""
+                                is_ge = ((tr_d_att == "LONG" and tr_tipo_att == "STOP") or (tr_d_att == "SHORT" and tr_tipo_att == "LIMIT"))
+                                comp_sym = "&gt;=" if is_ge else "&lt;="
+                                side_lbl = "BUY" if tr_d_att == "LONG" else "SELL"
                                 st.markdown(
                                     f"<div style='background: rgba(234, 179, 8, 0.12); border: 1px solid #eab308; border-radius: 6px; padding: 10px; margin-bottom: 8px;'>"
-                                    f"<b style='color: #fde047;'>🎯 TRIGGER {tr_d_att} STOP LIVE ATTIVO ({tr_tf_lbl})</b><br>"
-                                    f"<span style='font-size: 0.85rem; color: #fef08a;'>In attesa che il prezzo live batta: <b>Prezzo {comp_sym} {tr_p_att:.{dec}f}</b> (rispetto Kijun). Esecuzione immediata a mercato al tocco.</span>"
+                                    f"<b style='color: #fde047;'>🎯 {side_lbl} {tr_tipo_att} LIVE ATTIVO ({tr_tf_lbl})</b><br>"
+                                    f"<span style='font-size: 0.85rem; color: #fef08a;'>In attesa che il prezzo live batta: <b>Prezzo {comp_sym} {tr_p_att:.{dec}f}</b> (con controllo Kijun). Esecuzione immediata a mercato al tocco.</span>"
                                     f"</div>",
                                     unsafe_allow_html=True
                                 )
@@ -4121,6 +4135,7 @@ else:
                                         "trigger_start_attivo": False,
                                         "trigger_start_prezzo": None,
                                         "trigger_start_direzione": None,
+                                        "trigger_start_tipo": None,
                                         "trigger_start_tf": None,
                                         "stato": "FLAT",
                                         "direzione": "",
@@ -4135,230 +4150,137 @@ else:
                                 st.info("🏖️ **Mercati Chiusi (Weekend):** Avvio disabilitato fino alla riapertura.")
                             elif current_kj is not None and px_live is not None:
                                 if has_trigger_input:
-                                    filtro_info_h1 = " (su H1: 5 &lt; Dist KJ &lt; 25 pip)" if tf_badge == "H1" else ""
-                                    st.markdown(f"<div style='font-size: 0.82rem; color: #38bdf8; margin-bottom: 6px; white-space: nowrap;'>🎯 <b>Trigger virtuale pronto a {trig_px_val:.{dec}f} (chiusura candela {tf_badge}{filtro_info_h1})</b></div>", unsafe_allow_html=True)
+                                    op_sym = "&gt;=" if trig_px_val >= px_live else "&lt;="
+                                    st.markdown(f"<div style='font-size: 0.82rem; color: #38bdf8; margin-bottom: 6px; white-space: nowrap;'>🎯 <b>Trigger {trig_tipo_sel} pronto a {trig_px_val:.{dec}f} (esecuzione live al tocco {op_sym} {trig_px_val:.{dec}f}, {tf_badge})</b></div>", unsafe_allow_html=True)
                                 elif is_kj_short_bloccato:
                                     st.markdown(f"<div style='font-size: 0.82rem; color: #FFA500; margin-bottom: 6px; white-space: nowrap;'>🟡 <b>Prezzo Live ({px_live:.{dec}f}) &gt; Kijun ({current_kj:.{dec}f}): Direzione LONG</b></div>", unsafe_allow_html=True)
                                 elif is_kj_long_bloccato:
                                     st.markdown(f"<div style='font-size: 0.82rem; color: #FFA500; margin-bottom: 6px; white-space: nowrap;'>🟡 <b>Prezzo Live ({px_live:.{dec}f}) &lt; Kijun ({current_kj:.{dec}f}): Direzione SHORT</b></div>", unsafe_allow_html=True)
 
                             if not is_trig_attivo:
+                                def _arma_o_avvia_trend(dir_req: str, is_kj_blk: bool):
+                                    if not is_operativo:
+                                        st.error("🛑 Profilo VIEWER: operatività disabilitata.")
+                                        st.rerun()
+                                    tf_sel = st.session_state.get(f"tf_{conto_selezionato}_{nome}", tf_val)
+                                    tf_lbl_sel = tf_map.get(tf_sel, "H1")
+                                    side_txt = "Buy" if dir_req == "LONG" else "Sell"
+                                    base_mem = {
+                                        **dati_salvati,
+                                        "timeframe": tf_sel,
+                                        "size": st.session_state.get(f"sz_{conto_selezionato}_{nome}", size_val),
+                                        "size_max": st.session_state.get(f"szm_{conto_selezionato}_{nome}", size_max_val),
+                                        "scala": st.session_state.get(f"sc_{conto_selezionato}_{nome}", scala_val),
+                                        "auto_restart": bool(auto_restart),
+                                        "incrementi_attivi": bool(incrementi_attivi),
+                                        **_AF_RESET_FIELDS,
+                                        **_TREND_REF_RESET_FIELDS,
+                                        "comando_reset": False,
+                                        "direzione": dir_req,
+                                        "tipo_strategia": "TREND",
+                                        "da_chiudere_a_riapertura": False,
+                                        "posizioni_core": [],
+                                        "posizioni_incr": [],
+                                        "trailing_sl_core": None,
+                                        "trailing_sl_incr": None,
+                                    }
+                                    if has_trigger_input:
+                                        ok_arm, reason_arm = valida_armamento_trigger_trend(dir_req, trig_tipo_sel, trig_px_val, px_live, kj_val=current_kj)
+                                        if not ok_arm:
+                                            st.session_state[err_key] = f"🛑 {reason_arm}"
+                                            st.rerun()
+                                        st.session_state[err_key] = ""
+                                        ora_n = now_it().strftime("%d/%m %H:%M:%S")
+                                        lbl_ev = f"🎯 {side_txt.upper()} {trig_tipo_sel} @ {trig_px_val:.{dec}f} ({tf_lbl_sel})"
+                                        memoria_attuale[nome] = {
+                                            **base_mem,
+                                            "attivo": False,
+                                            "stato": "TRIGGER_ATTESA",
+                                            "needs_manual_start": False,
+                                            "trigger_start_attivo": True,
+                                            "trigger_start_prezzo": trig_px_val,
+                                            "trigger_start_direzione": dir_req,
+                                            "trigger_start_tipo": trig_tipo_sel,
+                                            "trigger_start_tf": tf_sel,
+                                            "msg_manuale": lbl_ev,
+                                            "storico_wip_trend": dati_salvati.get("storico_wip_trend", []) + [f"[{ora_n}] {lbl_ev}"],
+                                        }
+                                    else:
+                                        if is_wkd:
+                                            st.session_state[err_key] = "🛑 BLOCCATO: Impossibile avviare durante il Weekend (mercati chiusi). Riprova domenica dopo le 23:00."
+                                            st.rerun()
+                                        if is_roll:
+                                            st.session_state[err_key] = "🛑 Avvio disabilitato fino alle 00:15."
+                                            st.rerun()
+                                        if is_kj_blk:
+                                            cond_txt = "sotto la Kijun" if dir_req == "LONG" else "sopra la Kijun"
+                                            req_txt = "sopra la Kijun" if dir_req == "LONG" else "sotto la Kijun"
+                                            st.session_state[err_key] = f"🛑 BLOCCO KIJUN: Impossibile avviare {dir_req}! Il prezzo Live ({px_live:.{dec}f}) si trova {cond_txt} ({current_kj:.{dec}f}). Per andare {dir_req} il prezzo deve trovarsi {req_txt}."
+                                            st.rerun()
+                                        st.session_state[err_key] = ""
+                                        memoria_attuale[nome] = {
+                                            **base_mem,
+                                            "attivo": True,
+                                            "stato": "FLAT",
+                                            "needs_manual_start": True,
+                                            "trigger_start_attivo": False,
+                                            "trigger_start_prezzo": None,
+                                            "trigger_start_direzione": None,
+                                            "trigger_start_tipo": None,
+                                            "trigger_start_tf": None,
+                                            "msg_manuale": "",
+                                            "storico_wip_trend": [],
+                                        }
+                                    salva_memoria_trend(conto_selezionato, memoria_attuale)
+                                    st.session_state.target_tab = "Trend"
+                                    st.rerun()
+
                                 c_btn1, c_btn2 = st.columns(2)
                                 with c_btn1:
                                     if not is_operativo:
-                                        help_l = "Disabilitato: profilo Viewer non operativo."
-                                        dis_l = True
+                                        help_l, dis_l = "Disabilitato: profilo Viewer non operativo.", True
                                     elif has_trigger_input:
-                                        h1_extra_l = " e 5 < Distanza KJ < 25 pip" if tf_badge == "H1" else ""
-                                        help_l = f"Programma ingresso LONG a chiusura candela {tf_badge} quando Close >= {trig_px_val:.{dec}f}, Close >= Kijun{h1_extra_l}"
-                                        dis_l = False
-                                    elif is_wkd:
-                                        help_l = "Bloccato durante il Weekend (mercati chiusi)"
-                                        dis_l = True
-                                    elif is_roll:
-                                        help_l = "Avvio disabilitato fino alle 00:15."
-                                        dis_l = True
-                                    elif is_kj_long_bloccato:
-                                        help_l = f"Bloccato: Live ({px_live:.{dec}f}) < KJ ({current_kj:.{dec}f})"
-                                        dis_l = True
-                                    else:
-                                        help_l = None
-                                        dis_l = False
-
-                                    btn_l_label = "🎯 PROGRAMMA TRIGGER LONG" if has_trigger_input else "🚀 AVVIA LONG"
-                                    if st.button(btn_l_label, key=f"TL_{conto_selezionato}_{nome}", width="stretch", disabled=dis_l, help=help_l):
-                                        if not is_operativo:
-                                            st.error("🛑 Profilo VIEWER: operatività disabilitata.")
-                                            st.rerun()
-                                        
-                                        tf_sel = st.session_state.get(f"tf_{conto_selezionato}_{nome}", tf_val)
-                                        tf_lbl_sel = tf_map.get(tf_sel, "H1")
-                                        if has_trigger_input:
-                                            # Salva TRIGGER CONDIZIONALE (consentito anche in rollover e weekend)
-                                            st.session_state[err_key] = ""
-                                            ora_n = now_it().strftime("%d/%m %H:%M:%S")
-                                            memoria_attuale[nome] = {
-                                                **dati_salvati, 
-                                                "timeframe": tf_sel,
-                                                "size": st.session_state.get(f"sz_{conto_selezionato}_{nome}", size_val),
-                                                "size_max": st.session_state.get(f"szm_{conto_selezionato}_{nome}", size_max_val),
-                                                "scala": st.session_state.get(f"sc_{conto_selezionato}_{nome}", scala_val),
-                                                "auto_restart": bool(auto_restart),
-                                                "incrementi_attivi": bool(incrementi_attivi),
-                                                **_AF_RESET_FIELDS,
-                                                **_TREND_REF_RESET_FIELDS,
-                                                "attivo": False, 
-                                                "comando_reset": False,
-                                                "direzione": "LONG", 
-                                                "stato": "TRIGGER_ATTESA", 
-                                                "tipo_strategia": "TREND", 
-                                                "needs_manual_start": False,
-                                                "trigger_start_attivo": True,
-                                                "trigger_start_prezzo": trig_px_val,
-                                                "trigger_start_direzione": "LONG",
-                                                "trigger_start_tf": tf_sel,
-                                                "da_chiudere_a_riapertura": False,
-                                                "msg_manuale": f"🎯 Trigger Buy Stop Live: LONG @ {trig_px_val:.{dec}f} ({tf_lbl_sel})",
-                                                "storico_wip_trend": dati_salvati.get("storico_wip_trend", []) + [f"[{ora_n}] 🎯 Trigger Buy Stop Live LONG @ {trig_px_val:.{dec}f} ({tf_lbl_sel})"],
-                                                "posizioni_core": [],
-                                                "posizioni_incr": [],
-                                                "trailing_sl_core": None,
-                                                "trailing_sl_incr": None
-                                            }
-                                            salva_memoria_trend(conto_selezionato, memoria_attuale)
-                                            st.session_state.target_tab = "Trend"
-                                            st.rerun()
+                                        ok_l, reason_l = valida_armamento_trigger_trend("LONG", trig_tipo_sel, trig_px_val, px_live, kj_val=current_kj)
+                                        if not ok_l:
+                                            help_l, dis_l = reason_l, True
                                         else:
-                                            # Avvio standard immediato
-                                            if is_wkd:
-                                                st.session_state[err_key] = "🛑 BLOCCATO: Impossibile avviare durante il Weekend (mercati chiusi). Riprova domenica dopo le 23:00."
-                                                st.rerun()
-                                            if is_roll:
-                                                st.session_state[err_key] = "🛑 Avvio disabilitato fino alle 00:15."
-                                                st.rerun()
-                                            if is_kj_long_bloccato:
-                                                st.session_state[err_key] = f"🛑 BLOCCO KIJUN: Impossibile avviare LONG! Il prezzo Live ({px_live:.{dec}f}) si trova sotto la Kijun ({current_kj:.{dec}f}). Per andare LONG il prezzo deve trovarsi sopra la Kijun."
-                                                st.rerun()
-                                            st.session_state[err_key] = ""
-                                            memoria_attuale[nome] = {
-                                                **dati_salvati, 
-                                                "timeframe": tf_sel,
-                                                "size": st.session_state.get(f"sz_{conto_selezionato}_{nome}", size_val),
-                                                "size_max": st.session_state.get(f"szm_{conto_selezionato}_{nome}", size_max_val),
-                                                "scala": st.session_state.get(f"sc_{conto_selezionato}_{nome}", scala_val),
-                                                "auto_restart": bool(auto_restart),
-                                                "incrementi_attivi": bool(incrementi_attivi),
-                                                **_AF_RESET_FIELDS,
-                                                **_TREND_REF_RESET_FIELDS,
-                                                "attivo": True, 
-                                                "comando_reset": False,
-                                                "direzione": "LONG", 
-                                                "stato": "FLAT", 
-                                                "tipo_strategia": "TREND", 
-                                                "needs_manual_start": True,
-                                                "trigger_start_attivo": False,
-                                                "trigger_start_prezzo": None,
-                                                "trigger_start_direzione": None,
-                                                "trigger_start_tf": None,
-                                                "da_chiudere_a_riapertura": False,
-                                                "msg_manuale": "",
-                                                "storico_wip_trend": [],
-                                                "posizioni_core": [],
-                                                "posizioni_incr": [],
-                                                "trailing_sl_core": None,
-                                                "trailing_sl_incr": None
-                                            }
-                                            salva_memoria_trend(conto_selezionato, memoria_attuale)
-                                            st.session_state.target_tab = "Trend"
-                                            st.rerun()
+                                            cmp_l = "<=" if trig_tipo_sel == "LIMIT" else ">="
+                                            help_l, dis_l = f"Programma BUY {trig_tipo_sel} live ({tf_badge}) al tocco Prezzo {cmp_l} {trig_px_val:.{dec}f} con Prezzo >= Kijun", False
+                                    elif is_wkd:
+                                        help_l, dis_l = "Bloccato durante il Weekend (mercati chiusi)", True
+                                    elif is_roll:
+                                        help_l, dis_l = "Avvio disabilitato fino alle 00:15.", True
+                                    elif is_kj_long_bloccato:
+                                        help_l, dis_l = f"Bloccato: Live ({px_live:.{dec}f}) < KJ ({current_kj:.{dec}f})", True
+                                    else:
+                                        help_l, dis_l = None, False
+
+                                    btn_l_label = f"🎯 BUY {trig_tipo_sel}" if has_trigger_input else "🚀 AVVIA LONG"
+                                    if st.button(btn_l_label, key=f"TL_{conto_selezionato}_{nome}", width="stretch", disabled=dis_l, help=help_l):
+                                        _arma_o_avvia_trend("LONG", is_kj_long_bloccato)
 
                                 with c_btn2:
                                     if not is_operativo:
-                                        help_s = "Disabilitato: profilo Viewer non operativo."
-                                        dis_s = True
+                                        help_s, dis_s = "Disabilitato: profilo Viewer non operativo.", True
                                     elif has_trigger_input:
-                                        h1_extra_s = " e 5 < Distanza KJ < 25 pip" if tf_badge == "H1" else ""
-                                        help_s = f"Programma ingresso SHORT a chiusura candela {tf_badge} quando Close <= {trig_px_val:.{dec}f}, Close <= Kijun{h1_extra_s}"
-                                        dis_s = False
-                                    elif is_wkd:
-                                        help_s = "Bloccato durante il Weekend (mercati chiusi)"
-                                        dis_s = True
-                                    elif is_roll:
-                                        help_s = "Avvio disabilitato fino alle 00:15."
-                                        dis_s = True
-                                    elif is_kj_short_bloccato:
-                                        help_s = f"Bloccato: Live ({px_live:.{dec}f}) > KJ ({current_kj:.{dec}f})"
-                                        dis_s = True
-                                    else:
-                                        help_s = None
-                                        dis_s = False
-
-                                    btn_s_label = "🎯 PROGRAMMA TRIGGER SHORT" if has_trigger_input else "🚀 AVVIA SHORT"
-                                    if st.button(btn_s_label, key=f"TS_{conto_selezionato}_{nome}", width="stretch", disabled=dis_s, help=help_s):
-                                        if not is_operativo:
-                                            st.error("🛑 Profilo VIEWER: operatività disabilitata.")
-                                            st.rerun()
-                                        
-                                        tf_sel = st.session_state.get(f"tf_{conto_selezionato}_{nome}", tf_val)
-                                        tf_lbl_sel = tf_map.get(tf_sel, "H1")
-                                        if has_trigger_input:
-                                            # Salva TRIGGER CONDIZIONALE (consentito anche in rollover e weekend)
-                                            st.session_state[err_key] = ""
-                                            ora_n = now_it().strftime("%d/%m %H:%M:%S")
-                                            memoria_attuale[nome] = {
-                                                **dati_salvati, 
-                                                "timeframe": tf_sel,
-                                                "size": st.session_state.get(f"sz_{conto_selezionato}_{nome}", size_val),
-                                                "size_max": st.session_state.get(f"szm_{conto_selezionato}_{nome}", size_max_val),
-                                                "scala": st.session_state.get(f"sc_{conto_selezionato}_{nome}", scala_val),
-                                                "auto_restart": bool(auto_restart),
-                                                "incrementi_attivi": bool(incrementi_attivi),
-                                                **_AF_RESET_FIELDS,
-                                                **_TREND_REF_RESET_FIELDS,
-                                                "attivo": False, 
-                                                "comando_reset": False,
-                                                "direzione": "SHORT", 
-                                                "stato": "TRIGGER_ATTESA", 
-                                                "tipo_strategia": "TREND", 
-                                                "needs_manual_start": False,
-                                                "trigger_start_attivo": True,
-                                                "trigger_start_prezzo": trig_px_val,
-                                                "trigger_start_direzione": "SHORT",
-                                                "trigger_start_tf": tf_sel,
-                                                "da_chiudere_a_riapertura": False,
-                                                "msg_manuale": f"🎯 Trigger Sell Stop Live: SHORT @ {trig_px_val:.{dec}f} ({tf_lbl_sel})",
-                                                "storico_wip_trend": dati_salvati.get("storico_wip_trend", []) + [f"[{ora_n}] 🎯 Trigger Sell Stop Live SHORT @ {trig_px_val:.{dec}f} ({tf_lbl_sel})"],
-                                                "posizioni_core": [],
-                                                "posizioni_incr": [],
-                                                "trailing_sl_core": None,
-                                                "trailing_sl_incr": None
-                                            }
-                                            salva_memoria_trend(conto_selezionato, memoria_attuale)
-                                            st.session_state.target_tab = "Trend"
-                                            st.rerun()
+                                        ok_s, reason_s = valida_armamento_trigger_trend("SHORT", trig_tipo_sel, trig_px_val, px_live, kj_val=current_kj)
+                                        if not ok_s:
+                                            help_s, dis_s = reason_s, True
                                         else:
-                                            # Avvio standard immediato
-                                            if is_wkd:
-                                                st.session_state[err_key] = "🛑 BLOCCATO: Impossibile avviare durante il Weekend (mercati chiusi). Riprova domenica dopo le 23:00."
-                                                st.rerun()
-                                            if is_roll:
-                                                st.session_state[err_key] = "🛑 Avvio disabilitato fino alle 00:15."
-                                                st.rerun()
-                                            if is_kj_short_bloccato:
-                                                st.session_state[err_key] = f"🛑 BLOCCO KIJUN: Impossibile avviare SHORT! Il prezzo Live ({px_live:.{dec}f}) si trova sopra la Kijun ({current_kj:.{dec}f}). Per andare SHORT il prezzo deve trovarsi sotto la Kijun."
-                                                st.rerun()
-                                            st.session_state[err_key] = ""
-                                            memoria_attuale[nome] = {
-                                                **dati_salvati, 
-                                                "timeframe": tf_sel,
-                                                "size": st.session_state.get(f"sz_{conto_selezionato}_{nome}", size_val),
-                                                "size_max": st.session_state.get(f"szm_{conto_selezionato}_{nome}", size_max_val),
-                                                "scala": st.session_state.get(f"sc_{conto_selezionato}_{nome}", scala_val),
-                                                "auto_restart": bool(auto_restart),
-                                                "incrementi_attivi": bool(incrementi_attivi),
-                                                **_AF_RESET_FIELDS,
-                                                **_TREND_REF_RESET_FIELDS,
-                                                "attivo": True, 
-                                                "comando_reset": False,
-                                                "direzione": "SHORT", 
-                                                "stato": "FLAT", 
-                                                "tipo_strategia": "TREND", 
-                                                "needs_manual_start": True,
-                                                "trigger_start_attivo": False,
-                                                "trigger_start_prezzo": None,
-                                                "trigger_start_direzione": None,
-                                                "trigger_start_tf": None,
-                                                "da_chiudere_a_riapertura": False,
-                                                "msg_manuale": "",
-                                                "storico_wip_trend": [],
-                                                "posizioni_core": [],
-                                                "posizioni_incr": [],
-                                                "trailing_sl_core": None,
-                                                "trailing_sl_incr": None
-                                            }
-                                            salva_memoria_trend(conto_selezionato, memoria_attuale)
-                                            st.session_state.target_tab = "Trend"
-                                            st.rerun()
+                                            cmp_s = ">=" if trig_tipo_sel == "LIMIT" else "<="
+                                            help_s, dis_s = f"Programma SELL {trig_tipo_sel} live ({tf_badge}) al tocco Prezzo {cmp_s} {trig_px_val:.{dec}f} con Prezzo <= Kijun", False
+                                    elif is_wkd:
+                                        help_s, dis_s = "Bloccato durante il Weekend (mercati chiusi)", True
+                                    elif is_roll:
+                                        help_s, dis_s = "Avvio disabilitato fino alle 00:15.", True
+                                    elif is_kj_short_bloccato:
+                                        help_s, dis_s = f"Bloccato: Live ({px_live:.{dec}f}) > KJ ({current_kj:.{dec}f})", True
+                                    else:
+                                        help_s, dis_s = None, False
+
+                                    btn_s_label = f"🎯 SELL {trig_tipo_sel}" if has_trigger_input else "🚀 AVVIA SHORT"
+                                    if st.button(btn_s_label, key=f"TS_{conto_selezionato}_{nome}", width="stretch", disabled=dis_s, help=help_s):
+                                        _arma_o_avvia_trend("SHORT", is_kj_short_bloccato)
 
                                 dis_sync_t_btn = not is_operativo
                                 help_sync_t_btn = "Disabilitato: profilo Viewer non operativo" if not is_operativo else None
@@ -4742,11 +4664,15 @@ else:
                             if dati.get("trigger_start_attivo"):
                                 tr_p_s = float(dati.get("trigger_start_prezzo", 0.0) or 0.0)
                                 tr_d_s = dati.get("trigger_start_direzione", "")
+                                tr_tipo_s = str(dati.get("trigger_start_tipo", "STOP") or "STOP").upper()
+                                if tr_tipo_s not in ("STOP", "LIMIT"):
+                                    tr_tipo_s = "STOP"
+                                side_s = "BUY" if tr_d_s == "LONG" else "SELL"
                                 tf_raw_s = dati.get("trigger_start_tf", tf)
                                 tf_map_s = {"MINUTE_5": "M5", "MINUTE_10": "M10", "HOUR": "H1", "HOUR_4": "H4", "DAY": "D"}
                                 tf_lbl_s = tf_map_s.get(tf_raw_s, tf_raw_s)
                                 dec_s = CONFIG_STRUMENTI.get(nome, {}).get("decimali", 5)
-                                c2.markdown(f"<div style='display: flex; align-items: center; gap: 8px;'><span style='background-color: rgba(234, 179, 8, 0.15); color: #fde047; padding: 4px 8px; border-radius: 4px; font-weight: bold; font-size: 0.85rem; white-space: nowrap;'>🎯 TRIGGER LIVE ({tr_d_s} {tf_lbl_s})</span><span style='color:#fef08a; font-size:0.8rem; white-space: nowrap;'>Attesa tocco @ {tr_p_s:.{dec_s}f}</span></div>", unsafe_allow_html=True)
+                                c2.markdown(f"<div style='display: flex; align-items: center; gap: 8px;'><span style='background-color: rgba(234, 179, 8, 0.15); color: #fde047; padding: 4px 8px; border-radius: 4px; font-weight: bold; font-size: 0.85rem; white-space: nowrap;'>🎯 {side_s} {tr_tipo_s} ({tf_lbl_s})</span><span style='color:#fef08a; font-size:0.8rem; white-space: nowrap;'>Attesa @ {tr_p_s:.{dec_s}f}</span></div>", unsafe_allow_html=True)
                             else:
                                 c2.markdown("<span style='background-color: rgba(108,117,125,0.1); color: #adb5bd; padding: 4px 8px; border-radius: 4px; font-weight: bold;'>⏸️ SPENTO</span>", unsafe_allow_html=True)
                         

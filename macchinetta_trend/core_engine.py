@@ -1101,3 +1101,86 @@ class CoreEngine:
                     self.retracement_start_price = None
 
         return events
+
+
+def valida_armamento_trigger_trend(
+    direction: str,
+    trigger_tipo: str,
+    trigger_price: float,
+    live_price: float | None,
+    kj_val: float | None = None,
+) -> tuple[bool, str | None]:
+    """
+    Valida l'armamento di un Trigger condizionale Trend prima di salvarlo dalla UI,
+    impedendo combinazioni STOP/LIMIT invertite rispetto al prezzo live corrente.
+    """
+    dir_u = str(direction or "").strip().upper()
+    tipo_u = str(trigger_tipo or "STOP").strip().upper()
+    if tipo_u not in ("STOP", "LIMIT"):
+        tipo_u = "STOP"
+    try:
+        trig_f = float(trigger_price or 0.0)
+    except Exception:
+        trig_f = 0.0
+    if dir_u not in ("LONG", "SHORT") or trig_f <= 0:
+        return False, "Livello trigger o direzione non validi."
+
+    if live_price is None:
+        return True, None
+    try:
+        live_f = float(live_price)
+    except Exception:
+        return True, None
+    if live_f <= 0:
+        return True, None
+
+    if dir_u == "LONG" and tipo_u == "STOP" and trig_f <= live_f:
+        return False, f"BUY STOP richiede livello > live ({live_f}). Per entrare su ritracciamento sotto usa LIMIT."
+    if dir_u == "LONG" and tipo_u == "LIMIT" and trig_f >= live_f:
+        return False, f"BUY LIMIT richiede livello < live ({live_f}). Per entrare su rottura sopra usa STOP."
+    if dir_u == "SHORT" and tipo_u == "STOP" and trig_f >= live_f:
+        return False, f"SELL STOP richiede livello < live ({live_f}). Per vendere su rimbalzo sopra usa LIMIT."
+    if dir_u == "SHORT" and tipo_u == "LIMIT" and trig_f <= live_f:
+        return False, f"SELL LIMIT richiede livello > live ({live_f}). Per vendere alla rottura sotto usa STOP."
+    return True, None
+
+
+def valuta_trigger_trend(
+    direction: str,
+    trigger_tipo: str | None,
+    trigger_price: float,
+    live_price: float,
+    kj_val: float | None = None,
+) -> tuple[bool, str]:
+    """
+    Valuta in tempo reale (intracandela) lo scatto di un Trigger Trend (STOP o LIMIT)
+    mantenendo sempre il vincolo di coerenza direzionale rispetto alla Kijun-sen (KJ55).
+    """
+    dir_u = str(direction or "").strip().upper()
+    tipo_u = str(trigger_tipo or "STOP").strip().upper()
+    if tipo_u not in ("STOP", "LIMIT"):
+        tipo_u = "STOP"
+    try:
+        trig_f = float(trigger_price or 0.0)
+        live_f = float(live_price or 0.0)
+    except Exception:
+        return False, "invalid_price"
+
+    if live_f <= 0 or trig_f <= 0 or dir_u not in ("LONG", "SHORT"):
+        return False, "invalid_price"
+
+    kj_ok = True
+    if kj_val is not None:
+        kj_f = float(kj_val)
+        kj_ok = (live_f >= kj_f) if dir_u == "LONG" else (live_f <= kj_f)
+
+    if dir_u == "SHORT":
+        px_ok = (live_f >= trig_f) if tipo_u == "LIMIT" else (live_f <= trig_f)
+    else:
+        px_ok = (live_f <= trig_f) if tipo_u == "LIMIT" else (live_f >= trig_f)
+
+    if not px_ok:
+        return False, "waiting_price"
+    if not kj_ok:
+        return False, "waiting_kj"
+    return True, "triggered"
