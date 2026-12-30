@@ -1103,6 +1103,28 @@ class CoreEngine:
         return events
 
 
+def _is_limit_invalidato_da_kj(
+    direction: str,
+    trigger_tipo: str,
+    trigger_price: float,
+    kj_val: float | None,
+) -> tuple[bool, float | None]:
+    """Verifica se un trigger LIMIT risulta sul lato errato rispetto a KJ55."""
+    if trigger_tipo != "LIMIT" or kj_val is None or trigger_price <= 0:
+        return False, None
+    try:
+        kj_f = float(kj_val)
+    except Exception:
+        return False, None
+    if kj_f <= 0:
+        return False, kj_f
+    if direction == "SHORT" and kj_f < trigger_price:
+        return True, kj_f
+    if direction == "LONG" and kj_f > trigger_price:
+        return True, kj_f
+    return False, kj_f
+
+
 def valida_armamento_trigger_trend(
     direction: str,
     trigger_tipo: str,
@@ -1112,7 +1134,8 @@ def valida_armamento_trigger_trend(
 ) -> tuple[bool, str | None]:
     """
     Valida l'armamento di un Trigger condizionale Trend prima di salvarlo dalla UI,
-    impedendo combinazioni STOP/LIMIT invertite rispetto al prezzo live corrente.
+    impedendo combinazioni STOP/LIMIT invertite rispetto al prezzo live corrente
+    e LIMIT posizionati sul lato errato rispetto a KJ55.
     """
     dir_u = str(direction or "").strip().upper()
     tipo_u = str(trigger_tipo or "STOP").strip().upper()
@@ -1125,23 +1148,26 @@ def valida_armamento_trigger_trend(
     if dir_u not in ("LONG", "SHORT") or trig_f <= 0:
         return False, "Livello trigger o direzione non validi."
 
-    if live_price is None:
-        return True, None
-    try:
-        live_f = float(live_price)
-    except Exception:
-        return True, None
-    if live_f <= 0:
-        return True, None
+    if live_price is not None:
+        try:
+            live_f = float(live_price)
+        except Exception:
+            live_f = 0.0
+        if live_f > 0:
+            if dir_u == "LONG" and tipo_u == "STOP" and trig_f <= live_f:
+                return False, f"BUY STOP richiede livello > live ({live_f}). Per entrare su ritracciamento sotto usa LIMIT."
+            if dir_u == "LONG" and tipo_u == "LIMIT" and trig_f >= live_f:
+                return False, f"BUY LIMIT richiede livello < live ({live_f}). Per entrare su rottura sopra usa STOP."
+            if dir_u == "SHORT" and tipo_u == "STOP" and trig_f >= live_f:
+                return False, f"SELL STOP richiede livello < live ({live_f}). Per vendere su rimbalzo sopra usa LIMIT."
+            if dir_u == "SHORT" and tipo_u == "LIMIT" and trig_f <= live_f:
+                return False, f"SELL LIMIT richiede livello > live ({live_f}). Per vendere alla rottura sotto usa STOP."
 
-    if dir_u == "LONG" and tipo_u == "STOP" and trig_f <= live_f:
-        return False, f"BUY STOP richiede livello > live ({live_f}). Per entrare su ritracciamento sotto usa LIMIT."
-    if dir_u == "LONG" and tipo_u == "LIMIT" and trig_f >= live_f:
-        return False, f"BUY LIMIT richiede livello < live ({live_f}). Per entrare su rottura sopra usa STOP."
-    if dir_u == "SHORT" and tipo_u == "STOP" and trig_f >= live_f:
-        return False, f"SELL STOP richiede livello < live ({live_f}). Per vendere su rimbalzo sopra usa LIMIT."
-    if dir_u == "SHORT" and tipo_u == "LIMIT" and trig_f <= live_f:
-        return False, f"SELL LIMIT richiede livello > live ({live_f}). Per vendere alla rottura sotto usa STOP."
+    inval_kj, kj_f = _is_limit_invalidato_da_kj(dir_u, tipo_u, trig_f, kj_val)
+    if inval_kj and kj_f is not None:
+        if dir_u == "SHORT":
+            return False, f"SELL LIMIT ({trig_f}) sopra KJ55 ({kj_f}): livello non coerente con ingresso Short."
+        return False, f"BUY LIMIT ({trig_f}) sotto KJ55 ({kj_f}): livello non coerente con ingresso Long."
     return True, None
 
 
@@ -1168,6 +1194,10 @@ def valuta_trigger_trend(
 
     if live_f <= 0 or trig_f <= 0 or dir_u not in ("LONG", "SHORT"):
         return False, "invalid_price"
+
+    inval_kj, _ = _is_limit_invalidato_da_kj(dir_u, tipo_u, trig_f, kj_val)
+    if inval_kj:
+        return False, "invalidated_kj"
 
     kj_ok = True
     if kj_val is not None:

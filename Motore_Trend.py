@@ -3673,6 +3673,39 @@ def esegui_ciclo_trend():
                 live_price=check_px,
                 kj_val=kj_val,
             )
+            if trig_reason == "invalidated_kj":
+                side_ntfy = "BUY" if trig_dir == "LONG" else "SELL"
+                tf_lbl = format_tf_label(tf)
+                ora_str = now_it().strftime("%d/%m %H:%M:%S")
+                kj_txt = f"{kj_val:.{dec}f}" if kj_val is not None else "-"
+                verso_kj = "scesa sotto" if trig_dir == "SHORT" else "salita sopra"
+                msg_canc = f"⛔ {side_ntfy} {trig_tipo} @ {trig_px:.{dec}f} annullato ({tf_lbl}): KJ55 ({kj_txt}) {verso_kj} livello."
+                storico = dati.get("storico_wip_trend", [])
+                storico.append(f"[{ora_str}] {msg_canc}")
+                engine.reset()
+                aggiorna_memoria(nome, {
+                    "attivo": False,
+                    "stato": "FLAT",
+                    "direzione": "",
+                    "trigger_start_attivo": False,
+                    "trigger_start_prezzo": None,
+                    "trigger_start_direzione": None,
+                    "trigger_start_tipo": None,
+                    "trigger_start_tf": None,
+                    "needs_manual_start": False,
+                    "comando_reset": False,
+                    "errore_avvio": False,
+                    "msg_manuale": msg_canc,
+                    "storico_wip_trend": storico[-30:],
+                })
+                print_log(nome, msg_canc)
+                invia_notifica(
+                    f"⛔ {side_ntfy} {trig_tipo} ANNULLATO {tf_lbl}",
+                    f"[{nome}] Livello {trig_px:.{dec}f} invalidato: KJ55 {verso_kj} ({kj_txt}).",
+                    "warning",
+                )
+                continue
+
             if not cond_soddisfatta and check_px > 0 and trig_px > 0:
                 mult = CONFIG_STRUMENTI.get(nome, {}).get("moltiplicatore", 0.0001)
                 dist_kj_pip = abs(check_px - kj_val) / mult if (kj_val is not None and mult) else 0.0

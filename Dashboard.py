@@ -4150,8 +4150,13 @@ else:
                                 st.info("🏖️ **Mercati Chiusi (Weekend):** Avvio disabilitato fino alla riapertura.")
                             elif current_kj is not None and px_live is not None:
                                 if has_trigger_input:
-                                    op_sym = "&gt;=" if trig_px_val >= px_live else "&lt;="
-                                    st.markdown(f"<div style='font-size: 0.82rem; color: #38bdf8; margin-bottom: 6px; white-space: nowrap;'>🎯 <b>Trigger {trig_tipo_sel} pronto a {trig_px_val:.{dec}f} (esecuzione live al tocco {op_sym} {trig_px_val:.{dec}f}, {tf_badge})</b></div>", unsafe_allow_html=True)
+                                    ok_l_ban, _ = valida_armamento_trigger_trend("LONG", trig_tipo_sel, trig_px_val, px_live, kj_val=current_kj)
+                                    ok_s_ban, _ = valida_armamento_trigger_trend("SHORT", trig_tipo_sel, trig_px_val, px_live, kj_val=current_kj)
+                                    if ok_l_ban or ok_s_ban:
+                                        op_sym = "&gt;=" if trig_px_val >= px_live else "&lt;="
+                                        st.markdown(f"<div style='font-size: 0.82rem; color: #38bdf8; margin-bottom: 6px; white-space: nowrap;'>🎯 <b>Trigger {trig_tipo_sel} pronto a {trig_px_val:.{dec}f} (esecuzione live al tocco {op_sym} {trig_px_val:.{dec}f}, {tf_badge})</b></div>", unsafe_allow_html=True)
+                                    else:
+                                        st.markdown(f"<div style='font-size: 0.82rem; color: #f59e0b; margin-bottom: 6px; white-space: nowrap;'>⚠️ <b>Livello {trig_tipo_sel} ({trig_px_val:.{dec}f}) non valido rispetto a Live ({px_live:.{dec}f}) / KJ55 ({current_kj:.{dec}f})</b></div>", unsafe_allow_html=True)
                                 elif is_kj_short_bloccato:
                                     st.markdown(f"<div style='font-size: 0.82rem; color: #FFA500; margin-bottom: 6px; white-space: nowrap;'>🟡 <b>Prezzo Live ({px_live:.{dec}f}) &gt; Kijun ({current_kj:.{dec}f}): Direzione LONG</b></div>", unsafe_allow_html=True)
                                 elif is_kj_long_bloccato:
