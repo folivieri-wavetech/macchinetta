@@ -24,7 +24,9 @@ from macchinetta_oneshot import (
     OneShotEngine,
     append_oneshot_journal,
     azzera_oneshot_state,
+    carica_candele_oneshot,
     carica_oneshot_state,
+    market_timeframe_hours,
     merge_oneshot_config,
     rome_parts,
     salva_candela_oneshot,
@@ -83,6 +85,7 @@ class OneShotRunner:
 
         self._stream_queue: deque = deque(maxlen=4000)
         self._stream_closed_bars: dict[str, set[int]] = {}
+        self._h1_buckets: dict[str, dict[tuple[str, int], dict[int, dict]]] = {}
         self._latest_quotes: dict[str, dict] = {}
         self._market_status: dict[str, str] = {}
         self._live_tracker: dict[str, dict] = self._load_tracker()
@@ -258,6 +261,7 @@ class OneShotRunner:
             self.state["mode"] = "OMBRA_SIM"
             self.engine = OneShotEngine(self.state, self.state.get("config"))
             self._live_tracker = {}
+            self._h1_buckets = {}
             self._tracker_dirty = True
             self.log("🧨 Reset database/stato rilevato dalla Dashboard: stato OneShot riallineato.")
             return
@@ -270,6 +274,7 @@ class OneShotRunner:
             self.state["capital_eur"] + max(0.0, float(self.state.get("realised_pnl_eur", 0.0) or 0.0)),
         )
         self.state["ui_seq"] = disk_seq
+        self._h1_buckets.clear()
         self.engine = OneShotEngine(self.state, new_cfg)
         self.log("🔄 Parametri / toggle OneShot ricaricati a caldo dalla Dashboard.")
 
@@ -487,6 +492,63 @@ class OneShotRunner:
                 self.log(f"[{kind.upper()}] {nm} dir={ev.get('direction', '-')} motivo={ev.get('reason') or ev.get('exit_reason') or ev.get('boundary') or '-'}")
         return mutated
 
+    def _assemble_tf_bar_on_h1_close(self, epic: str, mkt: dict, bar_h1: dict) -> dict | None:
+        """
+        Aggrega a caldo le candele H1 nel timeframe dello strumento (H1 diretto o H2 allineato
+        a range_start_hour_rome), recuperando da disco eventuali H1 precedenti della stessa finestra.
+        """
+        tf_h = market_timeframe_hours(mkt)
+        ts_v = int(bar_h1["ts"])
+        if tf_h <= 1:
+            return {**bar_h1, "end_ts": ts_v + HOUR_MS, "tf_hours": 1}
+
+        day_key, hour_rome = rome_parts(ts_v)
+        start_h = int(mkt.get("range_start_hour_rome", 9))
+        if hour_rome < start_h:
+            return None
+
+        b_hr = start_h + ((hour_rome - start_h) // tf_h) * tf_h
+        ep_buckets = self._h1_buckets.setdefault(epic, {})
+        b_key = (day_key, b_hr)
+        bucket = ep_buckets.setdefault(b_key, {})
+        bucket[hour_rome] = bar_h1
+
+        if len(ep_buckets) > 12:
+            for old_k in sorted(ep_buckets.keys())[:-8]:
+                ep_buckets.pop(old_k, None)
+
+        if hour_rome != (b_hr + tf_h - 1):
+            return None
+
+        req_hrs = range(b_hr, b_hr + tf_h)
+        if not all(h in bucket for h in req_hrs):
+            for c in carica_candele_oneshot(self.conto_dir, mkt["name"], timeframe="HOUR"):
+                if not isinstance(c, dict) or c.get("ts") is None:
+                    continue
+                c_dk, c_hr = rome_parts(int(c["ts"]))
+                if c_dk == day_key and c_hr in req_hrs and c_hr not in bucket:
+                    bucket[c_hr] = {
+                        "ts": int(c["ts"]),
+                        "open": float(c["open"]),
+                        "high": float(c["high"]),
+                        "low": float(c["low"]),
+                        "close": float(c["close"]),
+                    }
+
+        if not all(h in bucket for h in req_hrs):
+            return None
+
+        ordered = [bucket[h] for h in req_hrs]
+        return {
+            "ts": int(ordered[0]["ts"]),
+            "end_ts": int(ordered[-1]["ts"]) + HOUR_MS,
+            "open": float(ordered[0]["open"]),
+            "high": max(float(x["high"]) for x in ordered),
+            "low": min(float(x["low"]) for x in ordered),
+            "close": float(ordered[-1]["close"]),
+            "tf_hours": tf_h,
+        }
+
     def _process_closed_bar(
         self,
         epic: str,
@@ -499,11 +561,21 @@ class OneShotRunner:
         mkt = market_map.get(epic)
         if not mkt:
             return False
-        salva_candela_oneshot(self.conto_dir, mkt["name"], bar, timeframe="HOUR")
+        bar_h1 = {
+            "ts": int(bar["ts"]),
+            "open": float(bar["open"]),
+            "high": float(bar["high"]),
+            "low": float(bar["low"]),
+            "close": float(bar["close"]),
+        }
+        salva_candela_oneshot(self.conto_dir, mkt["name"], bar_h1, timeframe="HOUR")
+        bar_for_engine = self._assemble_tf_bar_on_h1_close(epic, mkt, bar_h1)
+        if not bar_for_engine:
+            return False
         q = self._latest_quotes.get(epic, {})
         evs = self.engine.on_hour_bar_closed(
             epic=epic,
-            bar=bar,
+            bar=bar_for_engine,
             now_ts=now_ms,
             bid_live=q.get("bid"),
             offer_live=q.get("offer"),
@@ -574,6 +646,7 @@ class OneShotRunner:
         market_map: dict,
     ) -> bool:
         mutated = False
+        closed_candles = []
         while self._stream_queue:
             ev = self._stream_queue.popleft()
             kind = ev[0]
@@ -584,18 +657,7 @@ class OneShotRunner:
                 _, ep, o_v, h_v, l_v, c_v, complete, bar_ts = ev
                 bar_ts_i = int(bar_ts)
                 if complete and int(now_ms) >= (bar_ts_i + HOUR_MS - 5000):
-                    self._stream_closed_bars.setdefault(ep, set()).add(bar_ts_i)
-                    # Mantiene leggero il set storico chiuso
-                    if len(self._stream_closed_bars[ep]) > 32:
-                        self._stream_closed_bars[ep] = set(sorted(self._stream_closed_bars[ep])[-16:])
-                    bar = {"ts": bar_ts_i, "open": float(o_v), "high": float(h_v), "low": float(l_v), "close": float(c_v)}
-                    if ep in market_map:
-                        if self._process_closed_bar(ep, bar, now_ms, ext_epics, fx_rates, market_map):
-                            mutated = True
-                    tr = self._live_tracker.get(ep)
-                    if tr and int(tr.get("bar_ts", 0)) <= bar_ts_i:
-                        self._live_tracker.pop(ep, None)
-                        self._tracker_dirty = True
+                    closed_candles.append((bar_ts_i, ep, float(o_v), float(h_v), float(l_v), float(c_v)))
                 else:
                     curr_bar_ts = (int(now_ms) // HOUR_MS) * HOUR_MS
                     if bar_ts_i == curr_bar_ts:
@@ -608,6 +670,21 @@ class OneShotRunner:
                             tr["low"] = min(float(tr["low"]), float(l_v))
                             tr["close"] = float(c_v)
                         self._tracker_dirty = True
+
+        closed_candles.sort(key=lambda item: (item[0], item[1]))
+        for bar_ts_i, ep, o_v, h_v, l_v, c_v in closed_candles:
+            self._stream_closed_bars.setdefault(ep, set()).add(bar_ts_i)
+            # Mantiene leggero il set storico chiuso
+            if len(self._stream_closed_bars[ep]) > 32:
+                self._stream_closed_bars[ep] = set(sorted(self._stream_closed_bars[ep])[-16:])
+            bar = {"ts": bar_ts_i, "open": o_v, "high": h_v, "low": l_v, "close": c_v}
+            if ep in market_map:
+                if self._process_closed_bar(ep, bar, now_ms, ext_epics, fx_rates, market_map):
+                    mutated = True
+            tr = self._live_tracker.get(ep)
+            if tr and int(tr.get("bar_ts", 0)) <= bar_ts_i:
+                self._live_tracker.pop(ep, None)
+                self._tracker_dirty = True
         return mutated
 
     def _sweep_eod(self, now_ms: int, fx_rates: dict[str, float], market_map: dict) -> bool:

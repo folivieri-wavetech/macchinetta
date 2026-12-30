@@ -7,6 +7,7 @@ from .config import (
     LEGACY_EUR_TO_USD_EPICS,
     eur_per_price_unit,
     get_default_oneshot_config,
+    market_timeframe_hours,
     merge_oneshot_config,
 )
 from .ig_stream import (
@@ -18,6 +19,7 @@ from .ig_stream import (
 from .orb_engine import (
     HOUR_MS,
     OneShotEngine,
+    aggregate_candles_to_timeframe,
     apply_trailing_bar,
     compute_orb_size,
     equity_eur,
@@ -50,6 +52,7 @@ __all__ = [
     "LEGACY_EUR_TO_USD_EPICS",
     "IgLightstreamerTLCP",
     "OneShotEngine",
+    "aggregate_candles_to_timeframe",
     "append_oneshot_journal",
     "apply_trailing_bar",
     "azzera_oneshot_state",
@@ -63,6 +66,7 @@ __all__ = [
     "get_default_oneshot_config",
     "is_hourly_range_hour",
     "leggi_oneshot_journal",
+    "market_timeframe_hours",
     "merge_oneshot_config",
     "parse_chart_hour_fields",
     "parse_tick_fields",

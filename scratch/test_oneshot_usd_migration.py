@@ -23,21 +23,30 @@ from macchinetta_oneshot import (
 class TestOneShotUsdMigration(unittest.TestCase):
     def test_defaults_use_usd_epics_for_gold_and_us500(self):
         cfg = get_default_oneshot_config()
-        self.assertEqual(cfg["schema_version"], 8)
+        self.assertEqual(cfg["schema_version"], 10)
         by_name = {m["name"]: m for m in cfg["markets"]}
 
         self.assertEqual(by_name["DAX 40"]["epic"], "IX.D.DAX.IFMM.IP")
         self.assertEqual(by_name["DAX 40"]["currency"], "EUR")
+        self.assertEqual(by_name["DAX 40"]["timeframe_hours"], 2)
+        self.assertEqual(by_name["DAX 40"]["range_start_hour_rome"], 8)
+        self.assertEqual(by_name["DAX 40"]["eod_hour_rome"], 22)
 
         self.assertEqual(by_name["Spot Gold"]["epic"], "CS.D.CFEGOLD.CEB.IP")
         self.assertEqual(by_name["Spot Gold"]["currency"], "USD")
         self.assertEqual(by_name["Spot Gold"]["min_size"], 5.0)
         self.assertEqual(by_name["Spot Gold"]["min_stop_dist"], 1.0)
+        self.assertEqual(by_name["Spot Gold"]["timeframe_hours"], 2)
+        self.assertEqual(by_name["Spot Gold"]["range_start_hour_rome"], 1)
+        self.assertEqual(by_name["Spot Gold"]["eod_hour_rome"], 22)
 
         self.assertEqual(by_name["US 500 Cash"]["epic"], "IX.D.SPTRD.IEB.IP")
         self.assertEqual(by_name["US 500 Cash"]["currency"], "USD")
         self.assertEqual(by_name["US 500 Cash"]["min_size"], 5.0)
         self.assertEqual(by_name["US 500 Cash"]["min_stop_dist"], 2.0)
+        self.assertEqual(by_name["US 500 Cash"]["timeframe_hours"], 2)
+        self.assertEqual(by_name["US 500 Cash"]["range_start_hour_rome"], 13)
+        self.assertEqual(by_name["US 500 Cash"]["eod_hour_rome"], 22)
 
     def test_v7_state_migrates_preserving_capital_closed_and_enabled(self):
         tmp = tempfile.mkdtemp()
@@ -64,20 +73,30 @@ class TestOneShotUsdMigration(unittest.TestCase):
             json.dump(v7_state, f)
 
         loaded = carica_oneshot_state(tmp)
-        self.assertEqual(loaded["config"]["schema_version"], 8)
+        self.assertEqual(loaded["config"]["schema_version"], 10)
         self.assertTrue(loaded["config"]["enabled"])
         self.assertEqual(loaded["capital_eur"], 15000.0)
         self.assertEqual(loaded["realised_pnl_eur"], 119.87)
         self.assertEqual(len(loaded["closed"]), 1)
-        self.assertIn("IX.D.SPTRD.IEB.IP", loaded["ranges"])
-        self.assertNotIn("IX.D.SPTRD.IBE.IP", loaded["ranges"])
+        # v9 -> v10 pulisce range H1 obsoleti mantenendo config e storico
+        self.assertEqual(loaded["ranges"], {})
+        self.assertEqual(loaded["working_orders"], {})
 
         by_name = {m["name"]: m for m in loaded["config"]["markets"]}
+        self.assertEqual(by_name["DAX 40"]["timeframe_hours"], 2)
+        self.assertEqual(by_name["DAX 40"]["range_start_hour_rome"], 8)
+        self.assertEqual(by_name["DAX 40"]["eod_hour_rome"], 22)
         self.assertEqual(by_name["US 500 Cash"]["epic"], "IX.D.SPTRD.IEB.IP")
         self.assertEqual(by_name["US 500 Cash"]["currency"], "USD")
         self.assertEqual(by_name["US 500 Cash"]["min_stop_dist"], 2.0)
+        self.assertEqual(by_name["US 500 Cash"]["timeframe_hours"], 2)
+        self.assertEqual(by_name["US 500 Cash"]["range_start_hour_rome"], 13)
+        self.assertEqual(by_name["US 500 Cash"]["eod_hour_rome"], 22)
         self.assertEqual(by_name["Spot Gold"]["epic"], "CS.D.CFEGOLD.CEB.IP")
         self.assertEqual(by_name["Spot Gold"]["currency"], "USD")
+        self.assertEqual(by_name["Spot Gold"]["timeframe_hours"], 2)
+        self.assertEqual(by_name["Spot Gold"]["range_start_hour_rome"], 1)
+        self.assertEqual(by_name["Spot Gold"]["eod_hour_rome"], 22)
 
     def test_us500_min_stop_2_0_enforced_and_runner_skips_eur_shared_quotes(self):
         cfg = get_default_oneshot_config()

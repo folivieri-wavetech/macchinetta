@@ -147,6 +147,11 @@ def carica_oneshot_state(conto: str = None) -> dict:
                         wo_src.setdefault(new_k, wo_val)
         if isinstance(raw.get("closed"), list):
             merged["closed"] = raw["closed"]
+        if raw_ver < 10:
+            # Transizione H1 -> H2: azzera solo range/working/last_processed H1 obsoleti, preservando posizioni e storico.
+            merged["ranges"] = {}
+            merged["working_orders"] = {}
+            merged["last_processed_ts"] = {}
         return merged
     except Exception:
         return default_st

@@ -13,7 +13,7 @@ except Exception:
     except Exception:
         _TZ_ROME = datetime.timezone(datetime.timedelta(hours=1))
 
-from .config import eur_per_price_unit, merge_oneshot_config
+from .config import eur_per_price_unit, market_timeframe_hours, merge_oneshot_config
 
 HOUR_MS = 3_600_000
 
@@ -22,6 +22,73 @@ def rome_parts(ts_ms: float) -> tuple[str, int]:
     """Converte un timestamp Unix in ms in (YYYY-MM-DD, ora 0..23) nel fuso Europe/Rome."""
     dt = datetime.datetime.fromtimestamp(float(ts_ms) / 1000.0, tz=datetime.timezone.utc).astimezone(_TZ_ROME)
     return dt.strftime("%Y-%m-%d"), dt.hour
+
+
+def aggregate_candles_to_timeframe(bars_h1: list[dict], market: dict) -> list[dict]:
+    """
+    Aggrega candele H1 nel timeframe configurato sullo strumento (1=H1, 2=H2)
+    allineando i blocchi all'orario di inizio sessione (range_start_hour_rome).
+    """
+    tf_h = market_timeframe_hours(market)
+    dedup: dict[int, dict] = {}
+    for b in (bars_h1 or []):
+        if not isinstance(b, dict) or b.get("ts") is None:
+            continue
+        ts_v = int(b["ts"])
+        if int(b.get("tf_hours") or 1) == tf_h and tf_h > 1:
+            end_v = int(b.get("end_ts") or (ts_v + tf_h * HOUR_MS))
+            dedup[ts_v] = {
+                "ts": ts_v,
+                "end_ts": end_v,
+                "open": float(b["open"]),
+                "high": float(b["high"]),
+                "low": float(b["low"]),
+                "close": float(b["close"]),
+                "tf_hours": tf_h,
+            }
+        else:
+            dedup[ts_v] = {
+                "ts": ts_v,
+                "end_ts": int(b.get("end_ts") or (ts_v + HOUR_MS)),
+                "open": float(b["open"]),
+                "high": float(b["high"]),
+                "low": float(b["low"]),
+                "close": float(b["close"]),
+                "tf_hours": 1,
+            }
+
+    ordered = [dedup[k] for k in sorted(dedup.keys())]
+    if tf_h <= 1:
+        return ordered
+    if ordered and all(x.get("tf_hours") == tf_h for x in ordered):
+        return ordered
+
+    start_h = int((market or {}).get("range_start_hour_rome", 9))
+    buckets: dict[tuple[str, int], dict[int, dict]] = {}
+    for b in ordered:
+        day_k, hr = rome_parts(b["ts"])
+        if hr < start_h:
+            continue
+        b_hr = start_h + ((hr - start_h) // tf_h) * tf_h
+        buckets.setdefault((day_k, b_hr), {})[hr] = b
+
+    out: list[dict] = []
+    for (day_k, b_hr) in sorted(buckets.keys()):
+        b_map = buckets[(day_k, b_hr)]
+        req_hrs = range(b_hr, b_hr + tf_h)
+        if not all(h in b_map for h in req_hrs):
+            continue
+        grp = [b_map[h] for h in req_hrs]
+        out.append({
+            "ts": int(grp[0]["ts"]),
+            "end_ts": int(grp[-1]["ts"]) + HOUR_MS,
+            "open": float(grp[0]["open"]),
+            "high": max(float(x["high"]) for x in grp),
+            "low": min(float(x["low"]) for x in grp),
+            "close": float(grp[-1]["close"]),
+            "tf_hours": tf_h,
+        })
+    return out
 
 
 def equity_eur(state: dict) -> float:
@@ -54,10 +121,15 @@ def total_open_margin(state: dict, markets_by_epic: dict = None) -> float:
 
 
 def is_hourly_range_hour(market: dict, hour_rome: int) -> bool:
-    """True se l'ora della barra può formare un range B1 per l'ora successiva prima dell'EOD."""
+    """True se la candela (H1 o H2) può formare un range B1 per la candela successiva prima dell'EOD."""
     start_h = int(market.get("range_start_hour_rome", 9))
     eod_h = int(market.get("eod_hour_rome", 17))
-    return start_h <= hour_rome < (eod_h - 1)
+    tf_h = market_timeframe_hours(market)
+    return (
+        start_h <= hour_rome
+        and (hour_rome + 2 * tf_h) <= eod_h
+        and ((hour_rome - start_h) % tf_h == 0)
+    )
 
 
 def compute_orb_size(
@@ -190,10 +262,9 @@ def apply_trailing_bar(
     if risk <= 0:
         return False
 
-    entry_bar_start = (int(pos["entry_ts"]) // HOUR_MS) * HOUR_MS
     bar_ts = int(bar["ts"])
     last_trail_ts = pos.get("last_trail_bar_ts")
-    if bar_ts <= entry_bar_start:
+    if bar_ts <= int(pos["entry_ts"]):
         return False
     if last_trail_ts is not None and bar_ts <= int(last_trail_ts):
         return False
@@ -336,7 +407,7 @@ class OneShotEngine:
             **({"target": float(pos["target"])} if pos.get("target") is not None else {}),
             "range_pct": float(pos.get("range_pct", 0.0) or 0.0),
             "exit_reason": reason,
-            "bars_held": max(1, round((int(exit_ts) - int(pos["entry_ts"])) / HOUR_MS)),
+            "bars_held": max(1, round((int(exit_ts) - int(pos["entry_ts"])) / (market_timeframe_hours(market) * HOUR_MS))),
             "gross_pct": round(gross_pct, 4),
             "cost_pct": cost_pct,
             "net_pct": round(net_pct, 4),
@@ -515,6 +586,7 @@ class OneShotEngine:
                 })
                 continue
 
+            tf_h = market_timeframe_hours(market)
             wo_key = f"{epic}:{direction}"
             wo_id = f"OSWO_{uuid.uuid4().hex[:8].upper()}"
             order_obj = {
@@ -523,7 +595,9 @@ class OneShotEngine:
                 "name": market["name"],
                 "day_key": rng["day_key"],
                 "range_bar_ts": int(rng["bar_ts"]),
+                "active_from": int(rng.get("bar_end_ts", int(rng["bar_ts"]) + tf_h * HOUR_MS)),
                 "expires_at": int(rng["expires_at"]),
+                "tf_hours": int(rng.get("tf_hours", tf_h) or tf_h),
                 "side": side,
                 "direction": direction,
                 "boundary": boundary,
@@ -617,16 +691,18 @@ class OneShotEngine:
         if not is_hourly_range_hour(market, hour_rome):
             return journal_events
 
-        # Forma range B1 sulla barra oraria appena chiusa
+        # Forma range B1 sulla barra chiusa (H1 o H2)
         high_v = float(bar["high"])
         low_v = float(bar["low"])
         close_v = float(bar["close"])
         width = high_v - low_v
         range_pct = (width / close_v) * 100.0 if close_v > 0 else 0.0
 
-        bar_end = bar_ts + HOUR_MS
+        tf_h = int(bar.get("tf_hours") or market_timeframe_hours(market))
+        bar_span_ms = tf_h * HOUR_MS
+        bar_end = int(bar.get("end_ts") or (bar_ts + bar_span_ms))
         max_delay_ms = int(self.config.get("strategy", {}).get("fresh_window_max_delay_min", 10) or 10) * 60_000
-        fresh = (now_ts >= bar_end - HOUR_MS) and ((now_ts - bar_end) <= max_delay_ms)
+        fresh = (now_ts >= bar_end - bar_span_ms) and ((now_ts - bar_end) <= max_delay_ms)
 
         if width <= 0:
             status = "ambiguous"
@@ -638,11 +714,13 @@ class OneShotEngine:
         rng = {
             "day_key": day_key,
             "bar_ts": bar_ts,
+            "bar_end_ts": bar_end,
+            "tf_hours": tf_h,
             "high": high_v,
             "low": low_v,
             "range_pct": round(range_pct, 4),
             "status": status,
-            "expires_at": bar_ts + 2 * HOUR_MS,
+            "expires_at": bar_end + bar_span_ms,
         }
         self.state.setdefault("ranges", {})[epic] = rng
         self.state.setdefault("counters", {})["ranges"] = int(self.state["counters"].get("ranges", 0) or 0) + 1
@@ -722,8 +800,11 @@ class OneShotEngine:
         if not pending:
             return journal_events
 
+        tf_h = market_timeframe_hours(market)
         if rng and rng.get("status") == "waiting":
-            expires_at = int(rng.get("expires_at", int(rng["bar_ts"]) + 2 * HOUR_MS))
+            rng_span_ms = int(rng.get("tf_hours") or tf_h) * HOUR_MS
+            default_end = int(rng.get("bar_end_ts") or (int(rng["bar_ts"]) + rng_span_ms))
+            expires_at = int(rng.get("expires_at", default_end + rng_span_ms))
             if now_ts >= expires_at:
                 self._cancel_pending_for_epic(epic, "window_expired", journal_events, now_ts)
                 rng["status"] = "done"
@@ -733,7 +814,9 @@ class OneShotEngine:
         # Ricontrolla trigger su BUY STOP (offer >= H) o SELL STOP (bid <= L)
         triggered: list[tuple[str, dict, float]] = []
         for wo_key, order in pending:
-            if now_ts < int(order["range_bar_ts"]) + HOUR_MS:
+            ord_span_ms = int(order.get("tf_hours") or tf_h) * HOUR_MS
+            active_from = int(order.get("active_from") or (int(order["range_bar_ts"]) + ord_span_ms))
+            if now_ts < active_from:
                 continue
             if order["direction"] == "LONG" and float(offer) >= float(order["boundary"]):
                 triggered.append((wo_key, order, float(order["boundary"])))
@@ -841,7 +924,8 @@ def run_backtest_oneshot(
     for ep, c_list in (candles_by_epic or {}).items():
         if ep not in market_map:
             continue
-        for bar in (c_list or []):
+        agg_bars = aggregate_candles_to_timeframe(c_list or [], market_map[ep])
+        for bar in agg_bars:
             timeline.append((int(bar["ts"]), ep, bar))
     timeline.sort(key=lambda item: (item[0], item[1]))
 
@@ -857,8 +941,13 @@ def run_backtest_oneshot(
 
     for bar_ts, epic, bar in timeline:
         market = market_map[epic]
+        tf_h = market_timeframe_hours(market)
+        bar_span_ms = tf_h * HOUR_MS
+        bar_end_ts = int(bar.get("end_ts") or (bar_ts + bar_span_ms))
+        eod_h = int(market.get("eod_hour_rome", 17))
         fx_ovr = (fx_rates or {}).get(market.get("currency"))
         day_key, hour_rome = rome_parts(bar_ts)
+        is_eod_bar = (hour_rome + tf_h >= eod_h) if tf_h > 1 else (hour_rome >= eod_h)
         if state["day"]["key"] != day_key:
             state["day"] = {"key": day_key, "pnl_eur": 0.0}
 
@@ -875,7 +964,7 @@ def run_backtest_oneshot(
                         eng._close_position(market, pos, bar_ts, float(pos["stop"]), "stop", journal, apply_cost_pct=True, fx_to_eur_override=fx_ovr)
                     elif pos.get("target") is not None and b_high >= float(pos["target"]):
                         eng._close_position(market, pos, bar_ts, float(pos["target"]), "target", journal, apply_cost_pct=True, fx_to_eur_override=fx_ovr)
-                    elif respect_eod and hour_rome >= int(market.get("eod_hour_rome", 17)):
+                    elif respect_eod and is_eod_bar:
                         eng._close_position(market, pos, bar_ts, float(bar["close"]), "time", journal, apply_cost_pct=True, fx_to_eur_override=fx_ovr)
                     else:
                         apply_trailing_bar(pos, bar, cfg, bid_live=float(bar["close"]), offer_live=float(bar["close"]), journal_events=journal)
@@ -884,7 +973,7 @@ def run_backtest_oneshot(
                         eng._close_position(market, pos, bar_ts, float(pos["stop"]), "stop", journal, apply_cost_pct=True, fx_to_eur_override=fx_ovr)
                     elif pos.get("target") is not None and b_low <= float(pos["target"]):
                         eng._close_position(market, pos, bar_ts, float(pos["target"]), "target", journal, apply_cost_pct=True, fx_to_eur_override=fx_ovr)
-                    elif respect_eod and hour_rome >= int(market.get("eod_hour_rome", 17)):
+                    elif respect_eod and is_eod_bar:
                         eng._close_position(market, pos, bar_ts, float(bar["close"]), "time", journal, apply_cost_pct=True, fx_to_eur_override=fx_ovr)
                     else:
                         apply_trailing_bar(pos, bar, cfg, bid_live=float(bar["close"]), offer_live=float(bar["close"]), journal_events=journal)
@@ -903,17 +992,20 @@ def run_backtest_oneshot(
                 state["ranges"][epic] = {
                     "day_key": day_key,
                     "bar_ts": bar_ts,
+                    "bar_end_ts": bar_end_ts,
+                    "tf_hours": tf_h,
                     "high": float(bar["high"]),
                     "low": float(bar["low"]),
                     "range_pct": round((width / float(bar["close"])) * 100.0, 4) if float(bar["close"]) > 0 else 0.0,
                     "status": "waiting" if width > 0 else "ambiguous",
-                    "expires_at": bar_ts + 2 * HOUR_MS,
+                    "expires_at": bar_end_ts + bar_span_ms,
                 }
             continue
 
         rng = state["ranges"].get(epic)
         if rng and rng.get("day_key") == day_key and rng.get("status") == "waiting":
-            if bar_ts == int(rng["bar_ts"]) + HOUR_MS:
+            rng_end_ts = int(rng.get("bar_end_ts", int(rng["bar_ts"]) + bar_span_ms))
+            if bar_ts == rng_end_ts:
                 upper = float(bar["high"]) >= float(rng["high"])
                 lower = float(bar["low"]) <= float(rng["low"])
                 if upper and lower:
@@ -921,7 +1013,7 @@ def run_backtest_oneshot(
                     journal.append({"kind": "ambiguous", "ts": bar_ts, "epic": epic, "name": market["name"], "day_key": day_key})
                 elif upper or lower:
                     rng["status"] = "done"
-                    if (not respect_eod) or (hour_rome < int(market.get("eod_hour_rome", 17))):
+                    if (not respect_eod) or (hour_rome < eod_h):
                         direction = "LONG" if upper else "SHORT"
                         side = 1 if upper else -1
                         boundary = float(rng["high"]) if upper else float(rng["low"])
@@ -965,7 +1057,7 @@ def run_backtest_oneshot(
                             journal.append({"kind": "skip", "ts": bar_ts, "epic": epic, "name": market["name"], "reason": reason_skip})
                 else:
                     rng["status"] = "done"
-            elif bar_ts > int(rng["bar_ts"]) + HOUR_MS:
+            elif bar_ts > rng_end_ts:
                 rng["status"] = "done"
 
         if epic not in state["positions"] and is_hourly_range_hour(market, hour_rome):
@@ -975,11 +1067,13 @@ def run_backtest_oneshot(
                 state["ranges"][epic] = {
                     "day_key": day_key,
                     "bar_ts": bar_ts,
+                    "bar_end_ts": bar_end_ts,
+                    "tf_hours": tf_h,
                     "high": float(bar["high"]),
                     "low": float(bar["low"]),
                     "range_pct": round((width / float(bar["close"])) * 100.0, 4) if float(bar["close"]) > 0 else 0.0,
                     "status": "waiting" if width > 0 else "ambiguous",
-                    "expires_at": bar_ts + 2 * HOUR_MS,
+                    "expires_at": bar_end_ts + bar_span_ms,
                 }
                 state["counters"]["ranges"] += 1
 

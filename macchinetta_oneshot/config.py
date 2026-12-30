@@ -25,8 +25,9 @@ DEFAULT_ONESHOT_MARKETS = [
         "min_step_dist": 1.0,
         "margin_pct": 5.0,
         "cost_pct": 0.0076,
-        "range_start_hour_rome": 9,
-        "eod_hour_rome": 17,
+        "timeframe_hours": 2,
+        "range_start_hour_rome": 8,
+        "eod_hour_rome": 22,
         "enabled": True,
     },
     {
@@ -125,8 +126,9 @@ DEFAULT_ONESHOT_MARKETS = [
         "min_step_dist": 1.0,
         "margin_pct": 5.0,
         "cost_pct": 0.0135,
-        "range_start_hour_rome": 15,
-        "eod_hour_rome": 21,
+        "timeframe_hours": 2,
+        "range_start_hour_rome": 13,
+        "eod_hour_rome": 22,
         "enabled": True,
     },
     {
@@ -145,7 +147,8 @@ DEFAULT_ONESHOT_MARKETS = [
         "min_step_dist": 1.0,
         "margin_pct": 5.0,
         "cost_pct": 0.0252,
-        "range_start_hour_rome": 2,
+        "timeframe_hours": 2,
+        "range_start_hour_rome": 1,
         "eod_hour_rome": 22,
         "enabled": True,
     },
@@ -236,7 +239,7 @@ DEFAULT_ONESHOT_FX_CATALOG = [
 ]
 
 DEFAULT_ONESHOT_CONFIG = {
-    "schema_version": 8,
+    "schema_version": 10,
     "enabled": False,                # Motore spento fino ad attivazione esplicita da Dashboard
     "execution_mode": "OMBRA_SIM",   # OMBRA_SIM (zero ordini IG) | DEMO_IG (futuro, post-test)
     "capital_eur": 15000.0,
@@ -339,8 +342,46 @@ def merge_oneshot_config(custom_cfg: dict = None) -> dict:
             migrated_v8.append(m_copy)
         cfg["markets"] = migrated_v8
 
-    cfg["schema_version"] = 8
+    if raw_ver < 9:
+        for m in cfg.get("markets", []):
+            if not isinstance(m, dict):
+                continue
+            if str(m.get("epic", "")).strip() == "CS.D.CFEGOLD.CEB.IP" or str(m.get("name", "")).strip() == "Spot Gold":
+                m["range_start_hour_rome"] = 1
+
+    if raw_ver < 10:
+        for m in cfg.get("markets", []):
+            if not isinstance(m, dict):
+                continue
+            ep = str(m.get("epic", "")).strip()
+            nm = str(m.get("name", "")).strip()
+            if ep == "IX.D.DAX.IFMM.IP" or nm == "DAX 40":
+                m["timeframe_hours"] = 2
+                m["range_start_hour_rome"] = 8
+                m["eod_hour_rome"] = 22
+            elif ep == "IX.D.SPTRD.IEB.IP" or nm == "US 500 Cash":
+                m["timeframe_hours"] = 2
+                m["range_start_hour_rome"] = 13
+                m["eod_hour_rome"] = 22
+            elif ep == "CS.D.CFEGOLD.CEB.IP" or nm == "Spot Gold":
+                m["timeframe_hours"] = 2
+                m["range_start_hour_rome"] = 1
+                m["eod_hour_rome"] = 22
+
+    for m in cfg.get("markets", []):
+        if isinstance(m, dict):
+            m["timeframe_hours"] = market_timeframe_hours(m)
+
+    cfg["schema_version"] = 10
     return cfg
+
+
+def market_timeframe_hours(market: dict) -> int:
+    """Restituisce l'ampiezza della candela ORB dello strumento in ore (1 = H1, 2 = H2)."""
+    try:
+        return max(1, min(4, int((market or {}).get("timeframe_hours", 1) or 1)))
+    except Exception:
+        return 1
 
 
 def eur_per_price_unit(market: dict, fx_to_eur_override: float = None) -> float:

@@ -215,8 +215,9 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                 upd_str = _fmt_ts_rome(upd_ts * 1000.0) if upd_ts else "Mai eseguito"
                 r_st = state.get("runner_status") or {}
                 feed_lbl = f" · Feed {r_st.get('stream', '-')}" if is_enabled and r_st.get("stream") else ""
+                tf_labels = sorted({f"H{int(m.get('timeframe_hours', 1) or 1)}" for m in enabled_markets}) or ["H1"]
                 st.caption(
-                    f"Regole attive: B1 finestre H1 · Stop {strat.get('stop_range_mult', 0.5)}x range · "
+                    f"Regole attive: B1 finestre {'/'.join(tf_labels)} · Stop {strat.get('stop_range_mult', 0.5)}x range · "
                     f"Target {strat.get('target_r', 2.0)}R · TRAIL_0.5 · Rischio {cfg.get('risk_per_trade_pct', 0.1)}% · "
                     f"Cap {cfg.get('max_positions', 5)} pos / {cfg.get('max_same_direction', 3)} dir · "
                     f"Ultimo agg.: {upd_str}{feed_lbl}"
@@ -241,6 +242,7 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                 rows_mkt.append({
                     "Strumento": m["name"],
                     "EPIC IG": f"{ep} ({m.get('currency', 'EUR')})",
+                    "TF": f"H{int(m.get('timeframe_hours', 1) or 1)}",
                     "Sessione (Roma)": f"{m['range_start_hour_rome']:02d}:00 - {m['eod_hour_rome']:02d}:00",
                     "Min / Max Size": "{} / {}".format(
                         m.get("min_size", 1.0),
@@ -323,11 +325,14 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
             st.markdown("#### 🌍 Strumenti Abilitati (Indici, Gold & FX)")
             updated_markets = []
             for idx_m, m in enumerate(markets):
-                mc1, mc2, mc3, mc4, mc5, mc6, mc7 = st.columns([1.5, 1.1, 0.75, 0.75, 0.85, 0.85, 0.95], vertical_alignment="center")
+                mc1, mc2, mc_tf, mc3, mc4, mc5, mc6, mc7 = st.columns([1.4, 1.0, 0.65, 0.7, 0.7, 0.8, 0.8, 0.9], vertical_alignment="center")
                 with mc1:
                     en_m = st.checkbox(f"{m['name']} ({m.get('asset_class', 'INDEX')})", value=bool(m.get("enabled", False)), key=f"os_m_en_{conto_selezionato}_{idx_m}", disabled=(not is_operativo))
                 with mc2:
                     st.caption(f"`{m['epic']}` · {m.get('currency', 'EUR')} · {m.get('margin_pct', 5.0)}%")
+                with mc_tf:
+                    tf_cur = 2 if int(m.get("timeframe_hours", 1) or 1) == 2 else 1
+                    tf_m = st.selectbox("TF", [1, 2], index=(1 if tf_cur == 2 else 0), format_func=lambda x: f"H{x}", key=f"os_m_tf_{conto_selezionato}_{idx_m}", disabled=(not is_operativo))
                 with mc3:
                     sh_m = st.number_input("Start h", min_value=0, max_value=22, value=int(m.get("range_start_hour_rome", 9)), step=1, key=f"os_m_sh_{conto_selezionato}_{idx_m}", disabled=(not is_operativo))
                 with mc4:
@@ -340,15 +345,16 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                     ms_m = st.number_input("Min Stop IG", min_value=0.0, value=float(m.get("min_stop_dist", 0.0)), step=0.5 if float(m.get("pip_value", 1.0)) >= 0.01 else 0.0001, format="%.4f" if float(m.get("pip_value", 1.0)) < 0.01 else "%.1f", key=f"os_m_ms_{conto_selezionato}_{idx_m}", disabled=(not is_operativo))
                 m_new = dict(m)
                 m_new["enabled"] = bool(en_m)
+                m_new["timeframe_hours"] = int(tf_m)
                 m_new["range_start_hour_rome"] = int(sh_m)
-                m_new["eod_hour_rome"] = max(int(sh_m) + 2, int(eh_m))
+                m_new["eod_hour_rome"] = min(23, max(int(sh_m) + 2, int(eh_m)))
                 m_new["min_size"] = float(minz_m)
                 m_new["max_size"] = 0.0 if float(maxz_m) <= 0 else max(float(minz_m), float(maxz_m))
                 m_new["min_stop_dist"] = float(ms_m)
                 updated_markets.append(m_new)
 
             if st.button("💾 Salva Parametri e Strumenti OneShot", key=f"os_save_cfg_{conto_selezionato}", type="primary", disabled=(not is_operativo)):
-                cfg["schema_version"] = 8
+                cfg["schema_version"] = 10
                 cfg["capital_eur"] = float(new_cap)
                 cfg["risk_per_trade_pct"] = float(new_risk)
                 cfg["max_total_margin_pct"] = float(new_max_mtot)
