@@ -48,21 +48,61 @@ FX_CONVERSION_EPICS = {
 }
 
 
+try:
+    from zoneinfo import ZoneInfo
+
+    _TZ_ROME = ZoneInfo("Europe/Rome")
+except Exception:
+    _TZ_ROME = datetime.timezone(datetime.timedelta(hours=1))
+
+
+def _rome_dt(now_ms: int) -> datetime.datetime:
+    return datetime.datetime.fromtimestamp(float(now_ms) / 1000.0, tz=datetime.timezone.utc).astimezone(_TZ_ROME)
+
+
 def is_weekend_oneshot(now_ms: int) -> bool:
     """True nel weekend (Sabato, Venerdì >= 23:00 Roma, Domenica < 22:00 Roma)."""
-    try:
-        from zoneinfo import ZoneInfo
-
-        tz = ZoneInfo("Europe/Rome")
-    except Exception:
-        tz = datetime.timezone(datetime.timedelta(hours=1))
-    dt = datetime.datetime.fromtimestamp(float(now_ms) / 1000.0, tz=datetime.timezone.utc).astimezone(tz)
+    dt = _rome_dt(now_ms)
     wd = dt.weekday()
     if wd == 5:
         return True
     if wd == 4 and dt.hour >= 23:
         return True
     if wd == 6 and dt.hour < 22:
+        return True
+    return False
+
+
+def is_rollover_oneshot(now_ms: int) -> bool:
+    """
+    True nella finestra di Rollover notturno / apertura domenica:
+    - Domenica sera: 21:58 - 23:59:59
+    - Lun-Ven sera/notte: 22:45 - 23:59:59 e 00:00 - 00:14:59
+    """
+    dt = _rome_dt(now_ms)
+    t = dt.time()
+    wd = dt.weekday()
+    if wd == 6 and t >= datetime.time(21, 58):
+        return True
+    if wd in (0, 1, 2, 3, 4) and (t >= datetime.time(22, 45) or t < datetime.time(0, 15)):
+        return True
+    return False
+
+
+def is_market_paused_oneshot(now_ms: int) -> bool:
+    """True quando OneShot è in pausa Weekend o Rollover (nessuna acquisizione fino alle 00:15)."""
+    return is_weekend_oneshot(now_ms) or is_rollover_oneshot(now_ms)
+
+
+def is_paused_candle_start(bar_ts_ms: int) -> bool:
+    """True per candele H1 il cui inizio cade nel weekend, di Domenica (inclusa apertura 22-23) o >= 22:45."""
+    dt = _rome_dt(bar_ts_ms)
+    wd = dt.weekday()
+    if wd in (5, 6):
+        return True
+    if wd == 4 and dt.hour >= 23:
+        return True
+    if dt.time() >= datetime.time(22, 45):
         return True
     return False
 
@@ -290,7 +330,7 @@ class OneShotRunner:
         self.state["mode"] = "OMBRA_SIM"
         self.state["ui_seq"] = self._ui_seq
         self.state["runner_status"] = {
-            "feed": "LS+FALLBACK" if (self._stream_client and self._stream_client.connected) else "FALLBACK_POLL",
+            "feed": "PAUSA" if self._stream_status.startswith("PAUSA_") else ("LS+FALLBACK" if (self._stream_client and self._stream_client.connected) else "FALLBACK_POLL"),
             "stream": self._stream_status,
             "heartbeat": round(now_s, 1),
         }
@@ -561,6 +601,8 @@ class OneShotRunner:
         mkt = market_map.get(epic)
         if not mkt:
             return False
+        if is_paused_candle_start(int(bar["ts"])):
+            return False
         bar_h1 = {
             "ts": int(bar["ts"]),
             "open": float(bar["open"]),
@@ -598,7 +640,7 @@ class OneShotRunner:
         mkt_st = self._market_status.get(epic)
         if mkt_st and mkt_st != "TRADEABLE":
             return False
-        if is_weekend_oneshot(now_ms):
+        if is_market_paused_oneshot(now_ms):
             return False
 
         curr_bar_ts = (int(now_ms) // HOUR_MS) * HOUR_MS
@@ -745,6 +787,31 @@ class OneShotRunner:
             self._stop_stream()
             return False
 
+        if is_market_paused_oneshot(now_ms):
+            pause_lbl = "PAUSA_ROLLOVER" if is_rollover_oneshot(now_ms) else "PAUSA_WEEKEND"
+            entered_pause = self._stream_status != pause_lbl
+            self._stop_stream()
+            self._stream_queue.clear()
+            self._latest_quotes.clear()
+            self._stream_status = pause_lbl
+            if self._live_tracker:
+                self._live_tracker.clear()
+                self._tracker_dirty = True
+            self._save_tracker_if_due(force=True)
+            mutated_pause = False
+            if self.state.get("positions") or self.state.get("working_orders"):
+                mutated_pause = self._sweep_eod(now_ms, {}, market_map)
+            now_s = time.time()
+            if entered_pause or mutated_pause or (now_s - self._last_idle_hb_s) >= 30.0:
+                if entered_pause:
+                    self.log(f"⏸️ OneShot in {pause_lbl} (nessuna acquisizione tick/candele fino a fine pausa).")
+                self._save_state_safely(force=True)
+                self._last_idle_hb_s = now_s
+            return mutated_pause
+
+        if self._stream_status.startswith("PAUSA_"):
+            self._stream_status = "OFF"
+
         self.state.setdefault("counters", {})["cycles"] = int(self.state["counters"].get("cycles", 0) or 0) + 1
         shared_prezzi, shared_bid_ask, ext_epics = self._read_stato_sistema()
 
@@ -770,8 +837,8 @@ class OneShotRunner:
         # Assicura streaming Lightstreamer attivo
         self._ensure_stream(enabled_epics)
 
-        # Fallback batch GET /markets solo per epic senza quote fresche e mai nel weekend
-        if not is_weekend_oneshot(now_ms):
+        # Fallback batch GET /markets solo per epic senza quote fresche e mai in pausa weekend/rollover
+        if not is_market_paused_oneshot(now_ms):
             missing = []
             for ep in enabled_epics:
                 q = self._latest_quotes.get(ep)
@@ -855,7 +922,8 @@ def main():
             except Exception as e:
                 runner.log(f"⚠️ Errore ciclo OneShot: {e}")
             is_enabled = bool((runner.state.get("config") or {}).get("enabled", False))
-            time.sleep(2.0 if is_enabled else 5.0)
+            paused_now = is_market_paused_oneshot(int(time.time() * 1000))
+            time.sleep(2.0 if (is_enabled and not paused_now) else 5.0)
     except KeyboardInterrupt:
         runner.log("🛑 Motore OneShot arrestato manualmente.")
     finally:

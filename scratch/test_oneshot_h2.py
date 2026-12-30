@@ -9,7 +9,7 @@ ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
-from Motore_OneShot import OneShotRunner
+from Motore_OneShot import OneShotRunner, is_market_paused_oneshot, is_rollover_oneshot, is_weekend_oneshot
 from macchinetta_oneshot import (
     aggregate_candles_to_timeframe,
     carica_candele_backtest_oneshot,
@@ -106,6 +106,55 @@ class TestOneShotH2(unittest.TestCase):
             self.assertEqual(runner2.state["positions"], {})
             self.assertEqual(len(runner2.state["closed"]), 1)
             self.assertEqual(runner2.state["closed"][0]["exit_reason"], "time")
+
+    def test_rollover_and_sunday_evening_pause_until_0015(self):
+        # Domenica 2026-12-27 22:00 e 23:30: pausa totale, nessuna candela salvata e nessun range calcolato
+        sun_2200 = _ts_rome(2026, 12, 27, 22, 0, 5)
+        sun_2330 = _ts_rome(2026, 12, 27, 23, 30, 0)
+        mon_0014 = _ts_rome(2026, 12, 28, 0, 14, 59)
+        mon_0015 = _ts_rome(2026, 12, 28, 0, 15, 0)
+        tue_2244 = _ts_rome(2026, 12, 29, 22, 44, 59)
+        tue_2245 = _ts_rome(2026, 12, 29, 22, 45, 0)
+
+        self.assertTrue(is_rollover_oneshot(sun_2200))
+        self.assertTrue(is_market_paused_oneshot(sun_2200))
+        self.assertTrue(is_market_paused_oneshot(sun_2330))
+        self.assertTrue(is_market_paused_oneshot(mon_0014))
+        self.assertFalse(is_market_paused_oneshot(mon_0015))
+        self.assertFalse(is_market_paused_oneshot(tue_2244))
+        self.assertTrue(is_market_paused_oneshot(tue_2245))
+        self.assertFalse(is_weekend_oneshot(tue_2245))
+
+        cfg = get_default_oneshot_config()
+        cfg["enabled"] = True
+        gold_ep = "CS.D.CFEGOLD.CEB.IP"
+        with tempfile.TemporaryDirectory() as tmp:
+            salva_oneshot_state(tmp, {"mode": "OMBRA_SIM", "config": cfg}, bump_ui_seq=False)
+            runner = OneShotRunner(conto_dir=tmp, enable_network=False)
+
+            # Domenica 22:00 - 23:59 + Lunedi 00:14: tick/candele domenicali completamente ignorati
+            runner._stream_queue.append(("quote", gold_ep, 3550.0, 3551.0, sun_2200))
+            runner._stream_queue.append(("candle", gold_ep, 3540.0, 3560.0, 3535.0, 3555.0, True, _ts_rome(2026, 12, 27, 22, 0)))
+            runner.step_cycle(sun_2200)
+            self.assertEqual(runner.state["runner_status"]["stream"], "PAUSA_ROLLOVER")
+            self.assertEqual(runner.state["ranges"], {})
+            self.assertEqual(carica_candele_oneshot(tmp, "Spot Gold", "HOUR"), [])
+
+            runner._stream_queue.append(("quote", gold_ep, 3552.0, 3553.0, mon_0014))
+            runner.step_cycle(mon_0014)
+            self.assertEqual(runner.state["runner_status"]["stream"], "PAUSA_ROLLOVER")
+
+            # Dalle 00:15 esce dalla pausa; eventuale snapshot tardivo candela domenica 23:00 viene comunque scartato
+            runner._stream_queue.append(("candle", gold_ep, 3555.0, 3570.0, 3545.0, 3565.0, True, _ts_rome(2026, 12, 27, 23, 0)))
+            runner._stream_queue.append(("quote", gold_ep, 3564.0, 3565.0, mon_0015))
+            runner.step_cycle(mon_0015)
+            self.assertEqual(runner._stream_status, "OFF")
+            self.assertEqual(carica_candele_oneshot(tmp, "Spot Gold", "HOUR"), [])
+
+            # Chiusura candela Lunedi 00:00 (alle 01:00) si salva normalmente senza blocchi
+            runner._stream_queue.append(("candle", gold_ep, 3564.0, 3568.0, 3560.0, 3566.0, True, _ts_rome(2026, 12, 28, 0, 0)))
+            runner.step_cycle(_ts_rome(2026, 12, 28, 1, 0, 2))
+            self.assertEqual(len(carica_candele_oneshot(tmp, "Spot Gold", "HOUR")), 1)
 
     def test_real_4m_ig_archives_run_backtest_oneshot(self):
         cfg = get_default_oneshot_config()
