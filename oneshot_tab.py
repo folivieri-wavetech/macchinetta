@@ -153,8 +153,8 @@ def _build_sintesi_strumenti_html(
         ask_v = q_m.get("ask") if q_m.get("ask") is not None else q_m.get("offer")
         if bid_v and ask_v:
             live_html = (
-                f"<div style='color:#e2e8f0; font-weight:600;'>B {float(bid_v):.{dec_m}f}</div>"
-                f"<div style='color:#94a3b8; font-size:0.68rem;'>A {float(ask_v):.{dec_m}f}</div>"
+                f"<div style='color:#FA8072; font-size:0.75rem; font-weight:600;'>{float(bid_v):.{dec_m}f}</div>"
+                f"<div style='color:#22c55e; font-size:0.75rem; font-weight:600;'>{float(ask_v):.{dec_m}f}</div>"
             )
         elif isinstance(prezzi_live.get(m["name"]), (int, float)):
             live_html = f"<div style='color:#e2e8f0; font-weight:600;'>{float(prezzi_live[m['name']]):.{dec_m}f}</div>"
@@ -194,7 +194,7 @@ def _build_sintesi_strumenti_html(
                 m_eur = float(pos_m.get("notional_eur", 0.0) or 0.0) * (float(m.get("margin_pct", 5.0) or 5.0) / 100.0)
             m_pct_eq = (float(m_eur) / eq_live * 100.0) if eq_live > 0 else 0.0
             ctr_marg_html = (
-                f"<div style='color:#f8fafc; font-weight:700;'>{float(pos_m.get('size', 0.0)):.1f} ctr</div>"
+                f"<div style='color:#f8fafc; font-weight:700;'>{float(pos_m.get('size', 0.0)):.1f}</div>"
                 f"<div style='color:#38bdf8; font-size:0.68rem;'>{_fmt_eur(m_eur)} € ({m_pct_eq:.0f}%)</div>"
             )
 
