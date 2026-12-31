@@ -26,8 +26,8 @@ DEFAULT_ONESHOT_MARKETS = [
         "margin_pct": 5.0,
         "cost_pct": 0.0076,
         "timeframe_hours": 2,
-        "range_start_hour_rome": 8,
-        "eod_hour_rome": 22,
+        "range_start_hour_rome": 7,
+        "eod_hour_rome": 17,
         "enabled": True,
     },
     {
@@ -239,7 +239,7 @@ DEFAULT_ONESHOT_FX_CATALOG = [
 ]
 
 DEFAULT_ONESHOT_CONFIG = {
-    "schema_version": 10,
+    "schema_version": 11,
     "enabled": False,                # Motore spento fino ad attivazione esplicita da Dashboard
     "execution_mode": "OMBRA_SIM",   # OMBRA_SIM (zero ordini IG) | DEMO_IG (futuro, post-test)
     "capital_eur": 15000.0,
@@ -368,11 +368,22 @@ def merge_oneshot_config(custom_cfg: dict = None) -> dict:
                 m["range_start_hour_rome"] = 1
                 m["eod_hour_rome"] = 22
 
+    if raw_ver < 11:
+        for m in cfg.get("markets", []):
+            if not isinstance(m, dict):
+                continue
+            ep = str(m.get("epic", "")).strip()
+            nm = str(m.get("name", "")).strip()
+            if ep == "IX.D.DAX.IFMM.IP" or nm == "DAX 40":
+                m["timeframe_hours"] = 2
+                m["range_start_hour_rome"] = 7
+                m["eod_hour_rome"] = 17
+
     for m in cfg.get("markets", []):
         if isinstance(m, dict):
             m["timeframe_hours"] = market_timeframe_hours(m)
 
-    cfg["schema_version"] = 10
+    cfg["schema_version"] = 11
     return cfg
 
 

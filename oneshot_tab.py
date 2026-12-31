@@ -468,7 +468,7 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                 updated_markets.append(m_new)
 
             if st.button("💾 Salva Parametri e Strumenti OneShot", key=f"os_save_cfg_{conto_selezionato}", type="primary", disabled=(not is_operativo)):
-                cfg["schema_version"] = 10
+                cfg["schema_version"] = 11
                 cfg["capital_eur"] = float(new_cap)
                 cfg["risk_per_trade_pct"] = float(new_risk)
                 cfg["max_total_margin_pct"] = float(new_max_mtot)

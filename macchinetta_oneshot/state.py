@@ -152,6 +152,16 @@ def carica_oneshot_state(conto: str = None) -> dict:
             merged["ranges"] = {}
             merged["working_orders"] = {}
             merged["last_processed_ts"] = {}
+        elif raw_ver < 11:
+            # Allineamento DAX 40 a 07-17 H2: invalida solo eventuali range/working/last_processed DAX con vecchia griglia 08-22.
+            dax_ep = "IX.D.DAX.IFMM.IP"
+            if isinstance(merged.get("ranges"), dict):
+                merged["ranges"].pop(dax_ep, None)
+            if isinstance(merged.get("last_processed_ts"), dict):
+                merged["last_processed_ts"].pop(dax_ep, None)
+            if isinstance(merged.get("working_orders"), dict):
+                for k_wo in [k for k, v in merged["working_orders"].items() if (v or {}).get("epic") == dax_ep or str(k).startswith(f"{dax_ep}:")]:
+                    merged["working_orders"].pop(k_wo, None)
         return merged
     except Exception:
         return default_st

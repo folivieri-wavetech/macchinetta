@@ -23,14 +23,14 @@ from macchinetta_oneshot import (
 class TestOneShotUsdMigration(unittest.TestCase):
     def test_defaults_use_usd_epics_for_gold_and_us500(self):
         cfg = get_default_oneshot_config()
-        self.assertEqual(cfg["schema_version"], 10)
+        self.assertEqual(cfg["schema_version"], 11)
         by_name = {m["name"]: m for m in cfg["markets"]}
 
         self.assertEqual(by_name["DAX 40"]["epic"], "IX.D.DAX.IFMM.IP")
         self.assertEqual(by_name["DAX 40"]["currency"], "EUR")
         self.assertEqual(by_name["DAX 40"]["timeframe_hours"], 2)
-        self.assertEqual(by_name["DAX 40"]["range_start_hour_rome"], 8)
-        self.assertEqual(by_name["DAX 40"]["eod_hour_rome"], 22)
+        self.assertEqual(by_name["DAX 40"]["range_start_hour_rome"], 7)
+        self.assertEqual(by_name["DAX 40"]["eod_hour_rome"], 17)
 
         self.assertEqual(by_name["Spot Gold"]["epic"], "CS.D.CFEGOLD.CEB.IP")
         self.assertEqual(by_name["Spot Gold"]["currency"], "USD")
@@ -39,6 +39,42 @@ class TestOneShotUsdMigration(unittest.TestCase):
         self.assertEqual(by_name["Spot Gold"]["timeframe_hours"], 2)
         self.assertEqual(by_name["Spot Gold"]["range_start_hour_rome"], 1)
         self.assertEqual(by_name["Spot Gold"]["eod_hour_rome"], 22)
+
+    def test_v10_state_migrates_only_dax_to_07_17_h2(self):
+        tmp = tempfile.mkdtemp()
+        v10_state = {
+            "mode": "OMBRA_SIM",
+            "capital_eur": 15000.0,
+            "realised_pnl_eur": 477.35,
+            "ranges": {
+                "IX.D.DAX.IFMM.IP": {"day_key": "2026-12-31", "high": 26500.0, "low": 26400.0},
+                "CS.D.CFEGOLD.CEB.IP": {"day_key": "2026-12-31", "high": 3560.0, "low": 3530.0},
+            },
+            "working_orders": {
+                "IX.D.DAX.IFMM.IP:LONG": {"epic": "IX.D.DAX.IFMM.IP", "direction": "LONG"},
+                "CS.D.CFEGOLD.CEB.IP:LONG": {"epic": "CS.D.CFEGOLD.CEB.IP", "direction": "LONG"},
+            },
+            "config": {
+                "schema_version": 10,
+                "enabled": True,
+                "markets": [
+                    {"epic": "IX.D.DAX.IFMM.IP", "name": "DAX 40", "timeframe_hours": 2, "range_start_hour_rome": 8, "eod_hour_rome": 22, "enabled": True},
+                    {"epic": "CS.D.CFEGOLD.CEB.IP", "name": "Spot Gold", "timeframe_hours": 2, "range_start_hour_rome": 1, "eod_hour_rome": 22, "enabled": True},
+                ],
+            },
+        }
+        with open(os.path.join(tmp, "oneshot_state.json"), "w", encoding="utf-8") as f:
+            json.dump(v10_state, f)
+
+        loaded = carica_oneshot_state(tmp)
+        self.assertEqual(loaded["config"]["schema_version"], 11)
+        by_name = {m["name"]: m for m in loaded["config"]["markets"]}
+        self.assertEqual(by_name["DAX 40"]["range_start_hour_rome"], 7)
+        self.assertEqual(by_name["DAX 40"]["eod_hour_rome"], 17)
+        self.assertNotIn("IX.D.DAX.IFMM.IP", loaded["ranges"])
+        self.assertIn("CS.D.CFEGOLD.CEB.IP", loaded["ranges"])
+        self.assertNotIn("IX.D.DAX.IFMM.IP:LONG", loaded["working_orders"])
+        self.assertIn("CS.D.CFEGOLD.CEB.IP:LONG", loaded["working_orders"])
 
         self.assertEqual(by_name["US 500 Cash"]["epic"], "IX.D.SPTRD.IEB.IP")
         self.assertEqual(by_name["US 500 Cash"]["currency"], "USD")
@@ -73,7 +109,7 @@ class TestOneShotUsdMigration(unittest.TestCase):
             json.dump(v7_state, f)
 
         loaded = carica_oneshot_state(tmp)
-        self.assertEqual(loaded["config"]["schema_version"], 10)
+        self.assertEqual(loaded["config"]["schema_version"], 11)
         self.assertTrue(loaded["config"]["enabled"])
         self.assertEqual(loaded["capital_eur"], 15000.0)
         self.assertEqual(loaded["realised_pnl_eur"], 119.87)
@@ -84,8 +120,8 @@ class TestOneShotUsdMigration(unittest.TestCase):
 
         by_name = {m["name"]: m for m in loaded["config"]["markets"]}
         self.assertEqual(by_name["DAX 40"]["timeframe_hours"], 2)
-        self.assertEqual(by_name["DAX 40"]["range_start_hour_rome"], 8)
-        self.assertEqual(by_name["DAX 40"]["eod_hour_rome"], 22)
+        self.assertEqual(by_name["DAX 40"]["range_start_hour_rome"], 7)
+        self.assertEqual(by_name["DAX 40"]["eod_hour_rome"], 17)
         self.assertEqual(by_name["US 500 Cash"]["epic"], "IX.D.SPTRD.IEB.IP")
         self.assertEqual(by_name["US 500 Cash"]["currency"], "USD")
         self.assertEqual(by_name["US 500 Cash"]["min_stop_dist"], 2.0)
@@ -97,6 +133,42 @@ class TestOneShotUsdMigration(unittest.TestCase):
         self.assertEqual(by_name["Spot Gold"]["timeframe_hours"], 2)
         self.assertEqual(by_name["Spot Gold"]["range_start_hour_rome"], 1)
         self.assertEqual(by_name["Spot Gold"]["eod_hour_rome"], 22)
+
+    def test_v10_state_migrates_only_dax_to_07_17_h2(self):
+        tmp = tempfile.mkdtemp()
+        v10_state = {
+            "mode": "OMBRA_SIM",
+            "capital_eur": 15000.0,
+            "realised_pnl_eur": 477.35,
+            "ranges": {
+                "IX.D.DAX.IFMM.IP": {"day_key": "2026-12-31", "high": 26500.0, "low": 26400.0},
+                "CS.D.CFEGOLD.CEB.IP": {"day_key": "2026-12-31", "high": 3560.0, "low": 3530.0},
+            },
+            "working_orders": {
+                "IX.D.DAX.IFMM.IP:LONG": {"epic": "IX.D.DAX.IFMM.IP", "direction": "LONG"},
+                "CS.D.CFEGOLD.CEB.IP:LONG": {"epic": "CS.D.CFEGOLD.CEB.IP", "direction": "LONG"},
+            },
+            "config": {
+                "schema_version": 10,
+                "enabled": True,
+                "markets": [
+                    {"epic": "IX.D.DAX.IFMM.IP", "name": "DAX 40", "timeframe_hours": 2, "range_start_hour_rome": 8, "eod_hour_rome": 22, "enabled": True},
+                    {"epic": "CS.D.CFEGOLD.CEB.IP", "name": "Spot Gold", "timeframe_hours": 2, "range_start_hour_rome": 1, "eod_hour_rome": 22, "enabled": True},
+                ],
+            },
+        }
+        with open(os.path.join(tmp, "oneshot_state.json"), "w", encoding="utf-8") as f:
+            json.dump(v10_state, f)
+
+        loaded = carica_oneshot_state(tmp)
+        self.assertEqual(loaded["config"]["schema_version"], 11)
+        by_name = {m["name"]: m for m in loaded["config"]["markets"]}
+        self.assertEqual(by_name["DAX 40"]["range_start_hour_rome"], 7)
+        self.assertEqual(by_name["DAX 40"]["eod_hour_rome"], 17)
+        self.assertNotIn("IX.D.DAX.IFMM.IP", loaded["ranges"])
+        self.assertIn("CS.D.CFEGOLD.CEB.IP", loaded["ranges"])
+        self.assertNotIn("IX.D.DAX.IFMM.IP:LONG", loaded["working_orders"])
+        self.assertIn("CS.D.CFEGOLD.CEB.IP:LONG", loaded["working_orders"])
 
     def test_us500_min_stop_2_0_enforced_and_runner_skips_eur_shared_quotes(self):
         cfg = get_default_oneshot_config()

@@ -130,7 +130,7 @@ Prima di abilitare ordini reali IG su OneShot (`DEMO_IG`, e poi `REALE`), esegui
   2. **Verifica orari e timeframe su `7` mesi reali IG (includendo i mesi estivi `Giu–Lug–Ago 2026`):**
      - **`US 500 Cash (1$)`:** verificare su `7` mesi IG se `13–22 H2` confermi la superiorità vista sui `2` anni Yahoo rispetto a `09–22 H2` e `15–21 H1`.
      - **`Spot Gold ($1)`:** verificare che `01–22 H2` resti profittevole e con DD controllato anche nei mesi estivi (`Giu–Ago`).
-     - **`DAX 40`:** confrontare su `7` mesi `08–22 H2` (attuale) vs `08–22 H1` e `09–17 H2`.
+     - **`DAX 40`:** confrontare su `7` mesi `07–17 H2` (attuale) vs `08–22 H2` e `07–19 H2`.
      - Confronto `RIPARTENZA` (`B1`) vs `MAX 1/GG` su `7` mesi continui IG.
   3. **Scansione `min_size` e tolleranza `-20%`:** rieseguire il test su portafoglio combinato e singoli strumenti (`DAX`: `0.5 / 0.8 / 1.0 / 1.5`; `Spot Gold ($1)` e `US 500 Cash (1$)`: `1.0 / 4.0 / 5.0 / 6.0 / 7.0`) per verificare se mantenere `1.0 / 5.0 / 5.0` oppure applicare la tolleranza `-20%` fino a **`4.0`** (mai sotto `4.0`).
   4. **Micro-filtro anti-candele strette (`Range Min`):** rivalutare su `7` mesi IG `H2` + live `30/12 -> 04/01` se introdurre `min_range_pts` (es. `4 / 6 / 8` punti su `Spot Gold`, `4 / 6` su `US 500 Cash`). **Nota implementativa obbligatoria:** se approvato, implementarlo come parametro dedicato `min_range_pts` (controllo solo su `H - L`) e **NON** tramite `min_stop_dist` (`Min Stop IG`), per non bloccare in live ordini pendenti vicini al prezzo su candele larghe.
