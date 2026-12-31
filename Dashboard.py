@@ -3826,6 +3826,7 @@ else:
                 _AF_RESET_FIELDS = {
                     "af_level": 0, "af_box_low": None, "af_box_high": None,
                     "af_box_kj_ref": None, "af_flat_candles": 0,
+                    "af_escape_candles": 0,
                     "af_probe_active": False, "af_entry_stop_price": None,
                 }
                 _TREND_REF_RESET_FIELDS = {
@@ -3970,19 +3971,21 @@ else:
                                 if (stato_attuale == "LONG" and float(af_esl_ui) > (float(current_kj) + 1e-9)) or (stato_attuale == "SHORT" and float(af_esl_ui) < (float(current_kj) - 1e-9)):
                                     af_esl_ui = None
                             af_flat_ui = int(dati_salvati.get("af_flat_candles", 0) or 0)
+                            af_esc_ui = int(dati_salvati.get("af_escape_candles", 0) or 0)
                             tf_u_ui = str(tf_selected or "HOUR").upper()
                             max_flat_ui = 5 if ("DAY" in tf_u_ui or tf_u_ui == "D1") else (12 if ("HOUR_4" in tf_u_ui or tf_u_ui == "H4") else 24)
                             if (auto_restart and af_lvl_ui > 0) or af_prb_ui or af_esl_ui is not None:
                                 af_parts_ui = []
+                                esc_s = f" | 🚀 Fuga: {af_esc_ui}/2" if af_esc_ui > 0 else ""
                                 if af_prb_ui:
                                     af_parts_ui.append("🔎 Sonda 25% in attesa conferma")
                                 elif af_lvl_ui == 1:
-                                    af_parts_ui.append(f"🔎 Liv.1 Sonda 25% pronta | ⏱️ {af_flat_ui}/{max_flat_ui} candele")
+                                    af_parts_ui.append(f"🔎 Liv.1 Sonda 25% pronta | ⏱️ {af_flat_ui}/{max_flat_ui} candele{esc_s}")
                                 elif af_lvl_ui == 2:
                                     blo = dati_salvati.get("af_box_low")
                                     bhi = dati_salvati.get("af_box_high")
                                     rng_s = f" [{float(blo):.{dec}f} - {float(bhi):.{dec}f}]" if (blo is not None and bhi is not None) else ""
-                                    af_parts_ui.append(f"📦 Liv.2 Box Breakout{rng_s} | ⏱️ {af_flat_ui}/{max_flat_ui} candele")
+                                    af_parts_ui.append(f"📦 Liv.2 Box Breakout{rng_s} | ⏱️ {af_flat_ui}/{max_flat_ui} candele{esc_s}")
                                 if af_esl_ui is not None:
                                     af_parts_ui.append(f"SL Iniziale: {float(af_esl_ui):.{dec}f}")
                                 st.markdown(f"<div style='font-size: 0.74rem; color: #FBBF24; margin-bottom: 4px;'>🛡️ <b>Anti-Frullo:</b> {' | '.join(af_parts_ui)}</div>", unsafe_allow_html=True)

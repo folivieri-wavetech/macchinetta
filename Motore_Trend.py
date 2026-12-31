@@ -1873,10 +1873,24 @@ def _af_state_dict(engine):
         "af_box_high": getattr(engine, "af_box_high", None),
         "af_box_kj_ref": getattr(engine, "af_box_kj_ref", None),
         "af_flat_candles": int(getattr(engine, "af_flat_candles", 0) or 0),
+        "af_escape_candles": int(getattr(engine, "af_escape_candles", 0) or 0),
         "af_probe_active": bool(getattr(engine, "af_probe_active", False)),
         "af_entry_stop_price": getattr(engine, "af_entry_stop_price", None),
         "core_candles_elapsed": int(getattr(engine, "core_candles_elapsed", 0) or 0),
     }
+
+
+def _sync_af_state_from_mem(engine, dati, dir_sync="FLAT"):
+    """Ripristina esclusivamente lo stato Anti-Frullo da memoria_trend.json."""
+    engine.af_level = int(dati.get("af_level", 0) or 0)
+    engine.af_box_low = dati.get("af_box_low")
+    engine.af_box_high = dati.get("af_box_high")
+    engine.af_box_kj_ref = dati.get("af_box_kj_ref")
+    engine.af_flat_candles = int(dati.get("af_flat_candles", 0) or 0)
+    engine.af_escape_candles = int(dati.get("af_escape_candles", 0) or 0)
+    engine.af_probe_active = bool(dati.get("af_probe_active", False))
+    raw_af_sl = dati.get("af_entry_stop_price")
+    engine.af_entry_stop_price = raw_af_sl if engine._is_af_entry_stop_valid(raw_af_sl, dir_sync) else None
 
 
 def _riallinea_engine_da_candele(engine, candele_locali, is_candle_just_closed=False):
@@ -1951,14 +1965,7 @@ def _sync_engine_state_from_mem(engine, dati, stato_default="FLAT"):
     else:
         engine.core_ref_line = "KJ"
         engine.core_ref_value = None
-    engine.af_level = int(dati.get("af_level", 0) or 0)
-    engine.af_box_low = dati.get("af_box_low")
-    engine.af_box_high = dati.get("af_box_high")
-    engine.af_box_kj_ref = dati.get("af_box_kj_ref")
-    engine.af_flat_candles = int(dati.get("af_flat_candles", 0) or 0)
-    engine.af_probe_active = bool(dati.get("af_probe_active", False))
-    raw_af_sl = dati.get("af_entry_stop_price")
-    engine.af_entry_stop_price = raw_af_sl if engine._is_af_entry_stop_valid(raw_af_sl, dir_sync) else None
+    _sync_af_state_from_mem(engine, dati, dir_sync)
     raw_cce = dati.get("core_candles_elapsed")
     engine.core_candles_elapsed = int(raw_cce) if raw_cce is not None else (3 if (dir_sync in ("LONG", "SHORT") and pos_core) else 0)
 
@@ -1973,7 +1980,7 @@ def processa_eventi_engine(nome, engine, events, epic, valuta, size_i, headers, 
             prev_lvl = int(dati.get("af_level", 0) or 0)
             if prev_lvl >= 1 and af_cur["af_level"] == 0:
                 ora_af = now_it().strftime("%d/%m %H:%M:%S")
-                msg_decad = "📦 Anti-Frullo: Box sbloccato (KJ fuori Box, spostata oltre soglia o limite candele FLAT) -> ritorno a Livello 0 normale."
+                msg_decad = "📦 Anti-Frullo: sbloccato (KJ fuori Box/oltre soglia, limite candele FLAT o prezzo scappato per 2 candele) -> ritorno a Livello 0 normale."
                 print_log(nome, msg_decad)
                 storico_af = list(dati.get("storico_wip_trend", []))
                 storico_af.append(f"[{ora_af}] {msg_decad}")
@@ -3185,15 +3192,8 @@ def esegui_ciclo_trend():
                 stato_motore.motori[nome].current_direction = stato_corrente if stato_corrente in ("LONG", "SHORT") else "FLAT"
                 _sync_engine_state_from_mem(stato_motore.motori[nome], dati, stato_motore.motori[nome].current_direction)
             else:
-                stato_motore.motori[nome].af_level = int(dati.get("af_level", 0) or 0)
-                stato_motore.motori[nome].af_box_low = dati.get("af_box_low")
-                stato_motore.motori[nome].af_box_high = dati.get("af_box_high")
-                stato_motore.motori[nome].af_box_kj_ref = dati.get("af_box_kj_ref")
-                stato_motore.motori[nome].af_flat_candles = int(dati.get("af_flat_candles", 0) or 0)
-                stato_motore.motori[nome].af_probe_active = bool(dati.get("af_probe_active", False))
-                raw_af_sl_init = dati.get("af_entry_stop_price")
                 dir_sync_init = stato_corrente if stato_corrente in ("LONG", "SHORT") else "FLAT"
-                stato_motore.motori[nome].af_entry_stop_price = raw_af_sl_init if stato_motore.motori[nome]._is_af_entry_stop_valid(raw_af_sl_init, dir_sync_init) else None
+                _sync_af_state_from_mem(stato_motore.motori[nome], dati, dir_sync_init)
             _riallinea_engine_da_candele(stato_motore.motori[nome], candele_locali, is_candle_just_closed=is_just_closed_init)
         else:
             prev_tf_cur = str(stato_motore.motori[nome].config.get("timeframe", tf)).upper()

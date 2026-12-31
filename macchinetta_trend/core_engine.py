@@ -86,6 +86,7 @@ class CoreEngine:
         self.af_box_high = None
         self.af_box_kj_ref = None
         self.af_flat_candles = 0
+        self.af_escape_candles = 0
         self.af_probe_active = False
         self.af_entry_stop_price = None
         self.core_candles_elapsed = 0
@@ -97,6 +98,7 @@ class CoreEngine:
         self.af_box_high = None
         self.af_box_kj_ref = None
         self.af_flat_candles = 0
+        self.af_escape_candles = 0
         self.af_probe_active = False
         self.af_entry_stop_price = None
 
@@ -684,16 +686,30 @@ class CoreEngine:
             pip_val = self.config.get("pip_value") or 0.0001
             sl_core_pips, _, sig_buf_pips = self._get_stop_params_pips()
             _, max_shift_pips, dyn_max_kj_pips, brk_max_dist_pips, max_flat_candles = self._get_anti_frullo_params_pips(sl_core_pips)
+            cfg_max_d = self.config.get("max_kj_distance")
+            max_dist = (float(cfg_max_d) if cfg_max_d is not None else dyn_max_kj_pips) * pip_val
+            brk_max_dist = brk_max_dist_pips * pip_val
 
-            # Decadimento automatico box obsoleto se KJ esce dalla Box, si sposta oltre soglia o passano N candele FLAT
+            # Decadimento automatico box obsoleto se KJ esce dalla Box, si sposta oltre soglia,
+            # passano N candele FLAT, oppure il prezzo "scappa via" oltre distanza max per 2 candele consecutive
             if self.af_level >= 1:
                 self.af_flat_candles += 1
+                escape_dist = brk_max_dist if self.af_level == 2 else max_dist
+                if abs(exec_price - kj) > (escape_dist + 1e-9):
+                    self.af_escape_candles = int(getattr(self, "af_escape_candles", 0) or 0) + 1
+                else:
+                    self.af_escape_candles = 0
                 max_shift = max_shift_pips * pip_val
                 kj_out_of_box = (
                     self.af_level == 2
                     and ((self.af_box_high is not None and kj > (self.af_box_high + 1e-9)) or (self.af_box_low is not None and kj < (self.af_box_low - 1e-9)))
                 )
-                if kj_out_of_box or (self.af_box_kj_ref is not None and abs(kj - self.af_box_kj_ref) > max_shift) or self.af_flat_candles > max_flat_candles:
+                if (
+                    kj_out_of_box
+                    or (self.af_box_kj_ref is not None and abs(kj - self.af_box_kj_ref) > max_shift)
+                    or self.af_flat_candles > max_flat_candles
+                    or self.af_escape_candles >= 2
+                ):
                     self.reset_anti_frullo()
 
             def _clean_sz(v):
@@ -732,7 +748,6 @@ class CoreEngine:
             # Livello 2: Modalita Box Breakout Anti-Frullo (zero ingressi dentro il laterale!)
             if self.af_level == 2 and self.af_box_low is not None and self.af_box_high is not None:
                 min_brk_body = max(3.0, float(sig_buf_pips) * 0.6) * pip_val
-                brk_max_dist = brk_max_dist_pips * pip_val
                 brk_long = (
                     c_close > self.af_box_high
                     and c_close > kj and c_close > tk
@@ -755,8 +770,6 @@ class CoreEngine:
             # Livello 0 (Normale) o Livello 1 (Sonda 25%)
             is_long_cond = c_close > kj and closed_candle.is_green()
             is_short_cond = c_close < kj and closed_candle.is_red()
-            cfg_max_d = self.config.get("max_kj_distance")
-            max_dist = (float(cfg_max_d) if cfg_max_d is not None else dyn_max_kj_pips) * pip_val
             max_delay = self.config.get("max_entry_delay") or 5
 
             if is_long_cond:
@@ -814,6 +827,7 @@ class CoreEngine:
 
         self.af_box_kj_ref = kj if kj is not None else ref_core
         self.af_flat_candles = 0
+        self.af_escape_candles = 0
 
     def _close_core_on_stop(self, events, current_price, ref_core, kj, pip_val, sl_core_pips, reason, extra=None):
         """Chiude Core + Incrementi sullo stop live e transiziona a FLAT."""
