@@ -143,7 +143,8 @@ def _build_sintesi_strumenti_html(
     rows_html = []
     for idx_r, m in enumerate(enabled_markets):
         ep = m["epic"]
-        rng = ranges.get(ep, {})
+        raw_rng = ranges.get(ep) or {}
+        rng = raw_rng if raw_rng.get("day_key") == today_key else {}
         q_m = quotes_st.get(ep, {})
         dec_m = int(m.get("decimali", 2) or 2)
         tf_m = int(m.get("timeframe_hours", 1) or 1)

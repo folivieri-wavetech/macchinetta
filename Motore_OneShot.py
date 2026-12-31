@@ -787,6 +787,8 @@ class OneShotRunner:
             self._stop_stream()
             return False
 
+        day_rolled = self.engine.roll_day_if_needed(rome_parts(now_ms)[0])
+
         if is_market_paused_oneshot(now_ms):
             pause_lbl = "PAUSA_ROLLOVER" if is_rollover_oneshot(now_ms) else "PAUSA_WEEKEND"
             entered_pause = self._stream_status != pause_lbl
@@ -798,9 +800,10 @@ class OneShotRunner:
                 self._live_tracker.clear()
                 self._tracker_dirty = True
             self._save_tracker_if_due(force=True)
-            mutated_pause = False
+            mutated_pause = bool(day_rolled)
             if self.state.get("positions") or self.state.get("working_orders"):
-                mutated_pause = self._sweep_eod(now_ms, {}, market_map)
+                if self._sweep_eod(now_ms, {}, market_map):
+                    mutated_pause = True
             now_s = time.time()
             if entered_pause or mutated_pause or (now_s - self._last_idle_hb_s) >= 30.0:
                 if entered_pause:
@@ -853,7 +856,9 @@ class OneShotRunner:
                 self._poll_fallback_markets(sorted(set(missing)), now_ms)
 
         fx_rates = self._compute_fx_to_eur_map(shared_prezzi)
-        mutated = self._drain_stream_events(now_ms, ext_epics, fx_rates, market_map)
+        mutated = bool(day_rolled)
+        if self._drain_stream_events(now_ms, ext_epics, fx_rates, market_map):
+            mutated = True
         fx_rates = self._compute_fx_to_eur_map(shared_prezzi)
 
         for ep, mkt in market_map.items():

@@ -156,6 +156,64 @@ class TestOneShotH2(unittest.TestCase):
             runner.step_cycle(_ts_rome(2026, 12, 28, 1, 0, 2))
             self.assertEqual(len(carica_candele_oneshot(tmp, "Spot Gold", "HOUR")), 1)
 
+    def test_day_rollover_clears_previous_day_ranges_in_engine_and_ui(self):
+        import time as py_time
+        from macchinetta_oneshot import rome_parts
+        from oneshot_tab import _build_sintesi_strumenti_html
+
+        cfg = get_default_oneshot_config()
+        cfg["enabled"] = True
+        dax_ep = "IX.D.DAX.IFMM.IP"
+        gold_ep = "CS.D.CFEGOLD.CEB.IP"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            salva_oneshot_state(tmp, {
+                "mode": "OMBRA_SIM",
+                "config": cfg,
+                "day": {"key": "2026-12-30", "pnl_eur": 123.0},
+                "ranges": {
+                    dax_ep: {
+                        "day_key": "2026-12-30",
+                        "high": 26634.5,
+                        "low": 26533.8,
+                        "status": "ambiguous",
+                    },
+                    gold_ep: {
+                        "day_key": "2026-12-31",
+                        "high": 3576.99,
+                        "low": 3528.15,
+                        "status": "done",
+                    },
+                },
+            }, bump_ui_seq=False)
+            runner = OneShotRunner(conto_dir=tmp, enable_network=False)
+            # Anche durante PAUSA_ROLLOVER (00:05 del 31/12) pulisce il range del 30/12 preservando 31/12
+            runner.step_cycle(_ts_rome(2026, 12, 31, 0, 5, 0))
+            st_after = carica_oneshot_state(tmp)
+            self.assertEqual(st_after["day"], {"key": "2026-12-31", "pnl_eur": 0.0})
+            self.assertNotIn(dax_ep, st_after["ranges"])
+            self.assertIn(gold_ep, st_after["ranges"])
+
+        # Verifica filtro difensivo UI in _build_sintesi_strumenti_html
+        today_k, _ = rome_parts(py_time.time() * 1000.0)
+        mkt_map = {m["epic"]: m for m in cfg["markets"] if m.get("enabled")}
+        html_out = _build_sintesi_strumenti_html(
+            enabled_markets=[mkt_map[dax_ep], mkt_map[gold_ep]],
+            ranges={
+                dax_ep: {"day_key": "2020-01-01", "high": 26634.5, "low": 26533.8, "status": "ambiguous"},
+                gold_ep: {"day_key": today_k, "high": 3576.99, "low": 3528.15, "status": "done"},
+            },
+            quotes_st={},
+            prezzi_live={},
+            positions={},
+            closed_pf=[],
+            markets_by_epic=mkt_map,
+            eq_live=15000.0,
+        )
+        self.assertNotIn("26533.8", html_out)
+        self.assertNotIn("Finestra saltata", html_out)
+        self.assertIn("3528.15–3576.99", html_out)
+
     def test_real_4m_ig_archives_run_backtest_oneshot(self):
         cfg = get_default_oneshot_config()
         candles = {}

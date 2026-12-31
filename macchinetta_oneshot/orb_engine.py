@@ -631,6 +631,23 @@ class OneShotEngine:
             self.state.setdefault("counters", {})["skipped"] = int(self.state["counters"].get("skipped", 0) or 0) + 1
         return placed
 
+    def roll_day_if_needed(self, day_key: str) -> bool:
+        """
+        Aggiorna il giorno corrente ed elimina da state['ranges'] i range di giorni precedenti.
+        Restituisce True se lo stato è stato modificato.
+        """
+        changed = False
+        if (self.state.get("day") or {}).get("key") != day_key:
+            self.state["day"] = {"key": day_key, "pnl_eur": 0.0}
+            changed = True
+        ranges_map = self.state.get("ranges")
+        if isinstance(ranges_map, dict) and ranges_map:
+            stale_epics = [ep for ep, r in ranges_map.items() if (r or {}).get("day_key") != day_key]
+            for ep in stale_epics:
+                ranges_map.pop(ep, None)
+                changed = True
+        return changed
+
     def on_hour_bar_closed(
         self,
         epic: str,
@@ -658,8 +675,7 @@ class OneShotEngine:
 
         day_key, hour_rome = rome_parts(bar_ts)
         now_day_key, now_hour = rome_parts(now_ts)
-        if self.state.get("day", {}).get("key") != now_day_key:
-            self.state["day"] = {"key": now_day_key, "pnl_eur": 0.0}
+        self.roll_day_if_needed(now_day_key)
 
         # Se c'e' una posizione aperta su questo epic, gestisci solo trailing / EOD (max 1 per strumento)
         pos = (self.state.get("positions") or {}).get(epic)
@@ -757,8 +773,7 @@ class OneShotEngine:
 
         self.state.setdefault("quotes", {})[epic] = {"bid": float(bid), "ask": float(offer), "at": int(now_ts)}
         day_key, hour_rome = rome_parts(now_ts)
-        if self.state.get("day", {}).get("key") != day_key:
-            self.state["day"] = {"key": day_key, "pnl_eur": 0.0}
+        self.roll_day_if_needed(day_key)
 
         respect_eod = bool(self.config.get("strategy", {}).get("respect_eod", True))
         eod_h = int(market.get("eod_hour_rome", 17))
