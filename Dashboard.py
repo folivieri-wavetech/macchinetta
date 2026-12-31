@@ -3217,7 +3217,17 @@ else:
                     atr_v = radar_pf_d.get(nome_s, {}).get("timeframes", {}).get(lbl_t, {}).get("atr21")
                 return calcola_parametri_stop_tf(tf_s, atr_v)
 
-            def _calcola_sl_core_trend(dir_ig, ref_val_c, tr_sl_c, sig_act, sig_st, lbl_r, par_p, sig_buf_p, p_val, dec_c, af_entry_sl=None, kj_ref_c=None):
+            def _infer_entry_stop_kind(nome_s, tf_s, mem_s):
+                rk = mem_s.get("af_entry_stop_kind")
+                if rk in ("af", "gold_cap"):
+                    return rk
+                if int(mem_s.get("af_level", 0) or 0) > 0 or bool(mem_s.get("af_probe_active", False)):
+                    return "af"
+                tf_u_s = str(tf_s or "HOUR").upper()
+                is_h1_s = ("HOUR" in tf_u_s or "H1" in tf_u_s) and not ("HOUR_4" in tf_u_s or "H4" in tf_u_s or "DAY" in tf_u_s or "D1" in tf_u_s or tf_u_s == "D")
+                return "gold_cap" if ("gold" in str(nome_s or "").lower() and is_h1_s) else "af"
+
+            def _calcola_sl_core_trend(dir_ig, ref_val_c, tr_sl_c, sig_act, sig_st, lbl_r, par_p, sig_buf_p, p_val, dec_c, af_entry_sl=None, kj_ref_c=None, af_entry_kind=None):
                 cands_c = []
                 if sig_act and sig_st is not None:
                     cands_c.append((float(sig_st), f"Stop Candela Segnale {lbl_r}: {formatta_numero(sig_st, dec_c)} (Min/Max +- {sig_buf_p} pip)"))
@@ -3231,7 +3241,10 @@ else:
                     refs_c = [float(r) for r in (ref_val_c, kj_ref_c) if r is not None]
                     af_ok = (all(af_f <= (r + 1e-9) for r in refs_c) if dir_ig == 'BUY' else all(af_f >= (r - 1e-9) for r in refs_c))
                     if af_ok:
-                        cands_c.append((af_f, f"Paracadute Iniziale AF ({par_p} pip): {formatta_numero(af_f, dec_c)}"))
+                        if af_entry_kind == "gold_cap":
+                            cands_c.append((af_f, f"Paracadute Iniziale Cap 15p (min KJ+-5p): {formatta_numero(af_f, dec_c)}"))
+                        else:
+                            cands_c.append((af_f, f"Paracadute Iniziale AF ({par_p} pip): {formatta_numero(af_f, dec_c)}"))
                 if not cands_c:
                     return None, ""
                 return max(cands_c, key=lambda x: x[0]) if dir_ig == 'BUY' else min(cands_c, key=lambda x: x[0])
@@ -3361,7 +3374,8 @@ else:
                         mem_corrente.get(nome, {}).get("signal_stop_price"),
                         lbl_ref_m, par_p_m, sig_buf_m, mult, dec,
                         af_entry_sl=mem_corrente.get(nome, {}).get("af_entry_stop_price"),
-                        kj_ref_c=kj_val
+                        kj_ref_c=kj_val,
+                        af_entry_kind=_infer_entry_stop_kind(nome, tf_m, mem_corrente.get(nome, {})),
                     )
                     sl_master_html = ""
                     if len(posizioni) == 1 and sl_core_m is not None:
@@ -3548,7 +3562,8 @@ else:
                                     dir, ref_core_val, trailing_sl_core, signal_active, signal_stop,
                                     lbl_ref, par_p_sub, sig_buf_sub, pip_val, dec,
                                     af_entry_sl=mem_corrente.get(nome, {}).get("af_entry_stop_price"),
-                                    kj_ref_c=kj_val
+                                    kj_ref_c=kj_val,
+                                    af_entry_kind=_infer_entry_stop_kind(nome, tf_val, mem_corrente.get(nome, {})),
                                 )
                                 
                                 if sl_core is not None:
@@ -3963,18 +3978,21 @@ else:
                                 symb_comp = "&gt;" if px_live > current_kj else ("&lt;" if px_live < current_kj else "=")
                                 dir_comp = "LONG" if px_live > current_kj else ("SHORT" if px_live < current_kj else "NEUTRO")
                                 st.markdown(f"<div style='font-size: 0.82rem; color: #FFA500; margin-bottom: 4px; white-space: nowrap;'>🟡 <b>Prezzo Live ({px_live:.{dec}f}) {symb_comp} Kijun ({current_kj:.{dec}f}): Direzione {dir_comp}</b></div>", unsafe_allow_html=True)
-                            st.markdown(f"<div style='font-size: 0.71rem; color: #38bdf8; margin-bottom: 6px; white-space: nowrap;'>🛡️ <b>Gestione Core {tf_badge}:</b> Paracadute {par_p_card}p &amp; Segnale {sig_p_card}p (Core libera da TS)</div>", unsafe_allow_html=True)
+                            is_gold_h1_card = ("gold" in nome.lower() and tf_badge == "H1")
+                            par_note_card = f"{par_p_card}p (Cap 15p / min KJ+5p)" if is_gold_h1_card else f"{par_p_card}p"
+                            st.markdown(f"<div style='font-size: 0.71rem; color: #38bdf8; margin-bottom: 6px; white-space: nowrap;'>🛡️ <b>Gestione Core {tf_badge}:</b> Paracadute {par_note_card} &amp; Segnale {sig_p_card}p (Core libera da TS)</div>", unsafe_allow_html=True)
                             af_lvl_ui = int(dati_salvati.get("af_level", 0) or 0)
                             af_prb_ui = bool(dati_salvati.get("af_probe_active", False))
-                            af_esl_ui = dati_salvati.get("af_entry_stop_price")
-                            if af_esl_ui is not None and current_kj is not None and stato_attuale in ("LONG", "SHORT"):
-                                if (stato_attuale == "LONG" and float(af_esl_ui) > (float(current_kj) + 1e-9)) or (stato_attuale == "SHORT" and float(af_esl_ui) < (float(current_kj) - 1e-9)):
+                            af_esl_ui = dati_salvati.get("af_entry_stop_price") if stato_corrente in ("LONG", "SHORT") else None
+                            af_kind_ui = dati_salvati.get("af_entry_stop_kind") or ("af" if (af_lvl_ui > 0 or af_prb_ui) else ("gold_cap" if is_gold_h1_card else "af"))
+                            if af_esl_ui is not None and current_kj is not None and stato_corrente in ("LONG", "SHORT"):
+                                if (stato_corrente == "LONG" and float(af_esl_ui) > (float(current_kj) + 1e-9)) or (stato_corrente == "SHORT" and float(af_esl_ui) < (float(current_kj) - 1e-9)):
                                     af_esl_ui = None
                             af_flat_ui = int(dati_salvati.get("af_flat_candles", 0) or 0)
                             af_esc_ui = int(dati_salvati.get("af_escape_candles", 0) or 0)
                             tf_u_ui = str(tf_selected or "HOUR").upper()
                             max_flat_ui = 5 if ("DAY" in tf_u_ui or tf_u_ui == "D1") else (12 if ("HOUR_4" in tf_u_ui or tf_u_ui == "H4") else 24)
-                            if (auto_restart and af_lvl_ui > 0) or af_prb_ui or af_esl_ui is not None:
+                            if (auto_restart and af_lvl_ui > 0) or af_prb_ui:
                                 af_parts_ui = []
                                 esc_s = f" | 🚀 Fuga: {af_esc_ui}/2" if af_esc_ui > 0 else ""
                                 if af_prb_ui:
@@ -3987,8 +4005,13 @@ else:
                                     rng_s = f" [{float(blo):.{dec}f} - {float(bhi):.{dec}f}]" if (blo is not None and bhi is not None) else ""
                                     af_parts_ui.append(f"📦 Liv.2 Box Breakout{rng_s} | ⏱️ {af_flat_ui}/{max_flat_ui} candele{esc_s}")
                                 if af_esl_ui is not None:
-                                    af_parts_ui.append(f"SL Iniziale: {float(af_esl_ui):.{dec}f}")
+                                    sl_lbl_ui = "SL Cap 15p" if af_kind_ui == "gold_cap" else "SL Iniziale"
+                                    af_parts_ui.append(f"{sl_lbl_ui}: {float(af_esl_ui):.{dec}f}")
                                 st.markdown(f"<div style='font-size: 0.74rem; color: #FBBF24; margin-bottom: 4px;'>🛡️ <b>Anti-Frullo:</b> {' | '.join(af_parts_ui)}</div>", unsafe_allow_html=True)
+                            elif af_esl_ui is not None:
+                                cap_title_ui = "Cap Iniziale Gold H1" if af_kind_ui == "gold_cap" else "Paracadute Iniziale"
+                                cap_desc_ui = " (Max 15p / min KJ+-5p)" if af_kind_ui == "gold_cap" else ""
+                                st.markdown(f"<div style='font-size: 0.74rem; color: #38bdf8; margin-bottom: 4px;'>🛡️ <b>{cap_title_ui}:</b> SL a {float(af_esl_ui):.{dec}f}{cap_desc_ui}</div>", unsafe_allow_html=True)
                             
                         # Lettura campo Prezzo Trigger e modalità STOP / LIMIT
                         trig_val_saved = dati_salvati.get("trigger_start_prezzo")
@@ -5662,7 +5685,16 @@ else:
                                     par_om_p, _ = calcola_parametri_stop_tf(tf_val, atr_om_v)
                                     mult_om = CONFIG_STRUMENTI.get(nome, {}).get("moltiplicatore", 0.0001)
                                     sl_om_v = (float(ref_om_val) - (par_om_p * mult_om)) if direz == "LONG" else (float(ref_om_val) + (par_om_p * mult_om))
-                                    sig_badge = f"<div style='font-size:0.70rem; color:#9CA3AF;' title='Paracadute {lbl_sig_core} ({par_om_p} pip)'>🛡️ SL {lbl_sig_core}: {sl_om_v:.{dec}f}</div>"
+                                    sl_om_title = f"Paracadute {lbl_sig_core} ({par_om_p} pip)"
+                                    af_om_sl = camp.get("af_entry_stop_price")
+                                    if af_om_sl is not None:
+                                        af_om_f = float(af_om_sl)
+                                        if (direz == "LONG" and af_om_f > sl_om_v and (kj_v is None or af_om_f <= float(kj_v) + 1e-9)) or (
+                                            direz == "SHORT" and af_om_f < sl_om_v and (kj_v is None or af_om_f >= float(kj_v) - 1e-9)
+                                        ):
+                                            sl_om_v = af_om_f
+                                            sl_om_title = "Paracadute Iniziale Cap 15p (min KJ+-5p)"
+                                    sig_badge = f"<div style='font-size:0.70rem; color:#9CA3AF;' title='{sl_om_title}'>🛡️ SL {lbl_sig_core}: {sl_om_v:.{dec}f}</div>"
 
                             incr_chiusi = list(camp.get("incrementi_chiusi", []))
                             sub_pnl_html = ""

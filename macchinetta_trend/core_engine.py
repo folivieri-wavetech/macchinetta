@@ -89,6 +89,7 @@ class CoreEngine:
         self.af_escape_candles = 0
         self.af_probe_active = False
         self.af_entry_stop_price = None
+        self.af_entry_stop_kind = None
         self.core_candles_elapsed = 0
 
     def reset_anti_frullo(self):
@@ -101,6 +102,7 @@ class CoreEngine:
         self.af_escape_candles = 0
         self.af_probe_active = False
         self.af_entry_stop_price = None
+        self.af_entry_stop_kind = None
 
     def _is_af_entry_stop_valid(self, stop_price, direction, kj=None, ref_core=None):
         """Verifica Opzione 1: lo stop iniziale AF non deve stare dal lato favorevole rispetto a KJ/ref_core."""
@@ -143,6 +145,95 @@ class CoreEngine:
             return None
         return cand if self._is_af_entry_stop_valid(cand, dir_u, kj=kj, ref_core=ref_core) else None
 
+    def _is_gold_h1(self):
+        """Restituisce True esclusivamente per Spot Gold su timeframe H1."""
+        nome_l = str(self.config.get("nome", "") or self.config.get("symbol", "")).strip().lower()
+        tf_u = str(self.config.get("timeframe", "HOUR")).strip().upper()
+        is_gold = ("gold" in nome_l)
+        is_h1 = ("HOUR" in tf_u or "H1" in tf_u) and not (
+            "HOUR_4" in tf_u or "H4" in tf_u or "DAY" in tf_u or "D1" in tf_u or tf_u == "D"
+        )
+        return is_gold and is_h1
+
+    def compute_gold_h1_hybrid_stop_price(
+        self,
+        entry_price,
+        direction,
+        sl_core_pips=None,
+        pip_val=None,
+        kj=None,
+        ref_core=None,
+        max_risk_pips=15.0,
+        min_kj_buf_pips=5.0,
+    ):
+        """
+        Regola ibrida Spot Gold H1 (Opzione A): limita la perdita iniziale massima a 15 pip
+        dall'ingresso mantenendo almeno 5 pip oltre KJ/ref_core (fino al paracadute base di 10 pip).
+        Restituisce None se il paracadute base copre gia' il rischio entro 15 pip.
+        """
+        if not self._is_gold_h1() or entry_price is None or not direction:
+            return None
+        if pip_val is None:
+            pip_val = self.config.get("pip_value") or 1.0
+        if sl_core_pips is None:
+            sl_core_pips, _, _ = self._get_stop_params_pips()
+        if kj is None:
+            kj = self.current_kj
+        if ref_core is None:
+            _, ref_core = self._get_core_reference()
+        ref_use = ref_core if ref_core is not None else kj
+        if ref_use is None:
+            return None
+        dir_u = str(direction).upper()
+        ep = float(entry_price)
+        ru = float(ref_use)
+        pv = float(pip_val)
+        if dir_u == "SHORT":
+            base_sl = ru + (float(sl_core_pips) * pv)
+            floor_sl = ru + (float(min_kj_buf_pips) * pv)
+            cap_sl = ep + (float(max_risk_pips) * pv)
+            if cap_sl >= (base_sl - 1e-9):
+                return None
+            cand = min(base_sl, max(cap_sl, floor_sl))
+        elif dir_u == "LONG":
+            base_sl = ru - (float(sl_core_pips) * pv)
+            floor_sl = ru - (float(min_kj_buf_pips) * pv)
+            cap_sl = ep - (float(max_risk_pips) * pv)
+            if cap_sl <= (base_sl + 1e-9):
+                return None
+            cand = max(base_sl, min(cap_sl, floor_sl))
+        else:
+            return None
+        return cand if self._is_af_entry_stop_valid(cand, dir_u, kj=kj, ref_core=ref_core) else None
+
+    def compute_initial_entry_stop(
+        self,
+        entry_price,
+        direction,
+        is_af=False,
+        sl_core_pips=None,
+        pip_val=None,
+        kj=None,
+        ref_core=None,
+    ):
+        """
+        Restituisce (stop_price, kind) per il paracadute iniziale dall'ingresso:
+        - Anti-Frullo (Sonda/Box): paracadute AF +- sl_core oltre KJ/ref_core;
+        - Spot Gold H1 (tutti gli ingressi senza stop AF piu' stretto): Cap 15p / min KJ +- 5p.
+        """
+        if is_af:
+            af_sl = self.compute_af_entry_stop_price(
+                entry_price, direction, sl_core_pips=sl_core_pips, pip_val=pip_val, kj=kj, ref_core=ref_core
+            )
+            if af_sl is not None:
+                return af_sl, "af"
+        gold_sl = self.compute_gold_h1_hybrid_stop_price(
+            entry_price, direction, sl_core_pips=sl_core_pips, pip_val=pip_val, kj=kj, ref_core=ref_core
+        )
+        if gold_sl is not None:
+            return gold_sl, "gold_cap"
+        return None, None
+
     def clear_positions_to_flat(self, keep_anti_frullo=True):
         """Pulisce posizioni e segnali tornando FLAT; preserva il livello/box Anti-Frullo se richiesto."""
         self.pm = PositionManager()
@@ -160,6 +251,7 @@ class CoreEngine:
         self.core_ref_value = None
         self.af_probe_active = False
         self.af_entry_stop_price = None
+        self.af_entry_stop_kind = None
         self.core_candles_elapsed = 0
         if keep_anti_frullo:
             self.is_running = bool(self.config.get("auto_restart", False))
@@ -176,7 +268,7 @@ class CoreEngine:
         """Popola lo storico iniziale prima dell'avvio."""
         self.candles = candles_list
 
-    def start(self, current_price, direction="LONG", size_override=None):
+    def start(self, current_price, direction="LONG", size_override=None, is_af=False):
         """Inizializza la macchinetta entrando a mercato con la Core nella direzione specificata."""
         self.is_running = True
         self.current_direction = direction
@@ -194,6 +286,11 @@ class CoreEngine:
         self.core_ref_line = ref_line
         self.core_ref_value = ref_value
         self.core_candles_elapsed = 0
+        init_sl, init_kind = self.compute_initial_entry_stop(
+            current_price, direction, is_af=bool(is_af), kj=self.current_kj, ref_core=ref_value
+        )
+        self.af_entry_stop_price = init_sl
+        self.af_entry_stop_kind = init_kind
         sz_use = size_override if size_override is not None else self.config.get("size_i")
         pos = self.pm.open_core(current_price, sz_use, direction)
         print(f"START: Eseguita Core a Mercato {direction} ({sz_use}) a Prezzo={current_price}")
@@ -412,8 +509,15 @@ class CoreEngine:
                     conf_ok = (closed_candle.is_red() and c_close < ref_core and c_close < tk and (core_entry_w - c_close) >= (sig_buf_pips * pip_val))
             if conf_ok:
                 if self.af_entry_stop_price is not None:
+                    prev_kind = getattr(self, "af_entry_stop_kind", None)
                     self.af_entry_stop_price = None
-                    events.append({"type": "af_entry_stop_cleared", "direction": self.current_direction, "price": exec_price})
+                    self.af_entry_stop_kind = None
+                    events.append({
+                        "type": "af_entry_stop_cleared",
+                        "direction": self.current_direction,
+                        "price": exec_price,
+                        "entry_stop_kind": prev_kind,
+                    })
                 if self.af_probe_active:
                     target_sz = float(self.config.get("size_i", 1) or 1)
                     add_sz = max(0.0, target_sz - tot_c_sz)
@@ -434,8 +538,15 @@ class CoreEngine:
                 elif self.af_level > 0:
                     self.reset_anti_frullo()
             elif self.af_entry_stop_price is not None and not self._is_af_entry_stop_valid(self.af_entry_stop_price, self.current_direction, kj=kj, ref_core=ref_core):
+                prev_kind = getattr(self, "af_entry_stop_kind", None)
                 self.af_entry_stop_price = None
-                events.append({"type": "af_entry_stop_cleared", "direction": self.current_direction, "price": exec_price})
+                self.af_entry_stop_kind = None
+                events.append({
+                    "type": "af_entry_stop_cleared",
+                    "direction": self.current_direction,
+                    "price": exec_price,
+                    "entry_stop_kind": prev_kind,
+                })
         
         # ==========================================
         # LOGICA BI-DIREZIONALE (STOP & REVERSE)
@@ -718,20 +829,20 @@ class CoreEngine:
 
             def _fire_auto_start(dir_trig, reason_lbl, force_full=False):
                 full_sz = _clean_sz(self.config.get("size_i", 1))
+                is_af_entry = False
                 if self.af_level == 1 and not force_full:
                     probe_sz = max(1, int(round(full_sz * 0.25))) if isinstance(full_sz, int) else round(max(0.1, full_sz * 0.25), 2)
                     self.af_probe_active = (probe_sz < full_sz)
-                    self.af_entry_stop_price = self.compute_af_entry_stop_price(exec_price, dir_trig, sl_core_pips=sl_core_pips, pip_val=pip_val, kj=kj, ref_core=ref_core)
+                    is_af_entry = True
                     entry_sz_use = probe_sz
                 elif self.af_level == 2 and force_full:
                     self.af_probe_active = False
-                    self.af_entry_stop_price = self.compute_af_entry_stop_price(exec_price, dir_trig, sl_core_pips=sl_core_pips, pip_val=pip_val, kj=kj, ref_core=ref_core)
+                    is_af_entry = True
                     entry_sz_use = full_sz
                 else:
                     self.af_probe_active = False
-                    self.af_entry_stop_price = None
                     entry_sz_use = full_sz
-                self.start(exec_price, dir_trig, size_override=entry_sz_use)
+                self.start(exec_price, dir_trig, size_override=entry_sz_use, is_af=is_af_entry)
                 events.append({
                     "type": "auto_start",
                     "direction": dir_trig,
@@ -740,6 +851,7 @@ class CoreEngine:
                     "is_probe": self.af_probe_active,
                     "af_level": self.af_level,
                     "entry_stop_price": self.af_entry_stop_price,
+                    "entry_stop_kind": self.af_entry_stop_kind,
                     "reason": reason_lbl,
                 })
                 self.active_signal = None
@@ -797,6 +909,7 @@ class CoreEngine:
         was_probe = bool(self.af_probe_active)
         self.af_probe_active = False
         self.af_entry_stop_price = None
+        self.af_entry_stop_kind = None
 
         if not self.config.get("auto_restart", False):
             self.reset_anti_frullo()
@@ -853,6 +966,36 @@ class CoreEngine:
         self.core_candles_elapsed = 0
         return events
 
+    def _check_initial_entry_stop(self, events, current_price, ref_core, kj, pip_val, sl_core_pips):
+        """Valuta l'eventuale paracadute iniziale dall'ingresso (Anti-Frullo o Cap Gold H1)."""
+        if self.af_entry_stop_price is None:
+            return False
+        if not self._is_af_entry_stop_valid(self.af_entry_stop_price, self.current_direction, kj=kj, ref_core=ref_core):
+            self.af_entry_stop_price = None
+            self.af_entry_stop_kind = None
+            return False
+        sp = float(self.af_entry_stop_price)
+        hit = (
+            current_price <= (sp + 1e-7)
+            if self.current_direction == "LONG"
+            else current_price >= (sp - 1e-7)
+        )
+        if not hit:
+            return False
+        kind_cur = getattr(self, "af_entry_stop_kind", None) or ("af" if (self.af_level > 0 or self.af_probe_active) else "gold_cap")
+        if kind_cur == "gold_cap":
+            kj_dist_p = round(abs(sp - float(ref_core)) / float(pip_val), 1)
+            self._close_core_on_stop(
+                events, current_price, ref_core, kj, pip_val, sl_core_pips,
+                "live_stop_entry_cap", {"paracadute_pips": kj_dist_p, "cap_pips": 15}
+            )
+        else:
+            self._close_core_on_stop(
+                events, current_price, ref_core, kj, pip_val, sl_core_pips,
+                "live_stop_entry_af", {"paracadute_pips": sl_core_pips}
+            )
+        return True
+
     def check_live_stops(self, current_price):
         """
         Valuta Stop Loss in tempo reale (intracandela):
@@ -888,17 +1031,11 @@ class CoreEngine:
         nome_str = str(self.config.get("nome", "") or self.config.get("symbol", "")).strip().lower()
         sl_core_pips, sl_incr_pips, sig_buf_pips = self._get_stop_params_pips()
 
-        if self.current_direction == "LONG":
-            # 0. Paracadute Iniziale Anti-Frullo dall'ingresso (valido solo se <= KJ/ref_core)
-            if self.af_entry_stop_price is not None:
-                if not self._is_af_entry_stop_valid(self.af_entry_stop_price, "LONG", kj=kj, ref_core=ref_core):
-                    self.af_entry_stop_price = None
-                elif current_price <= (self.af_entry_stop_price + 1e-7):
-                    return self._close_core_on_stop(
-                        events, current_price, ref_core, kj, pip_val, sl_core_pips,
-                        "live_stop_entry_af", {"paracadute_pips": sl_core_pips}
-                    )
+        # 0. Paracadute Iniziale dall'ingresso (Anti-Frullo o Cap Gold H1, valido solo lato sfavorevole KJ/ref_core)
+        if self._check_initial_entry_stop(events, current_price, ref_core, kj, pip_val, sl_core_pips):
+            return events
 
+        if self.current_direction == "LONG":
             # 1. Stop Loss Core Intracandela (Paracadute): ref_core - sl_core_pips
             sl_core_base = ref_core - (sl_core_pips * pip_val)
             if current_price <= (sl_core_base + 1e-7):
@@ -1002,16 +1139,6 @@ class CoreEngine:
                     self.retracement_start_price = None
 
         elif self.current_direction == "SHORT":
-            # 0. Paracadute Iniziale Anti-Frullo dall'ingresso (valido solo se >= KJ/ref_core)
-            if self.af_entry_stop_price is not None:
-                if not self._is_af_entry_stop_valid(self.af_entry_stop_price, "SHORT", kj=kj, ref_core=ref_core):
-                    self.af_entry_stop_price = None
-                elif current_price >= (self.af_entry_stop_price - 1e-7):
-                    return self._close_core_on_stop(
-                        events, current_price, ref_core, kj, pip_val, sl_core_pips,
-                        "live_stop_entry_af", {"paracadute_pips": sl_core_pips}
-                    )
-
             # 1. Stop Loss Core Intracandela (Paracadute): ref_core + sl_core_pips
             sl_core_base = ref_core + (sl_core_pips * pip_val)
             if current_price >= (sl_core_base - 1e-7):

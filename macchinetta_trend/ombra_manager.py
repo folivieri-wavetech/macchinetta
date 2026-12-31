@@ -322,7 +322,7 @@ def _livelli_intracandela_ombra(engine, p_from: float, p_to: float) -> list:
     levels = set()
 
     if engine.current_direction == "LONG":
-        cands = [ref_core - sl_core_p * pip_val, engine.signal_stop_price, tk - sl_incr_p * pip_val, engine.signal_stop_price_tk]
+        cands = [ref_core - sl_core_p * pip_val, engine.af_entry_stop_price, engine.signal_stop_price, tk - sl_incr_p * pip_val, engine.signal_stop_price_tk]
         for inc in engine.pm.increments:
             cands.append(inc.sl_price)
             if not getattr(inc, "be_active", False):
@@ -330,7 +330,7 @@ def _livelli_intracandela_ombra(engine, p_from: float, p_to: float) -> list:
             if tp_p is not None:
                 cands.append(inc.entry_price + tp_p * pip_val)
     else:
-        cands = [ref_core + sl_core_p * pip_val, engine.signal_stop_price, tk + sl_incr_p * pip_val, engine.signal_stop_price_tk]
+        cands = [ref_core + sl_core_p * pip_val, engine.af_entry_stop_price, engine.signal_stop_price, tk + sl_incr_p * pip_val, engine.signal_stop_price_tk]
         for inc in engine.pm.increments:
             cands.append(inc.sl_price)
             if not getattr(inc, "be_active", False):
@@ -572,6 +572,8 @@ def _ricostruisci_campagna_da_storico(
         camp["current_kj"] = eng.current_kj
         camp["core_ref_line"] = getattr(eng, "core_ref_line", "KJ")
         camp["core_ref_value"] = getattr(eng, "core_ref_value", None)
+        camp["af_entry_stop_price"] = getattr(eng, "af_entry_stop_price", None)
+        camp["af_entry_stop_kind"] = getattr(eng, "af_entry_stop_kind", None)
         camp["core_candles_elapsed"] = int(getattr(eng, "core_candles_elapsed", 0) or 0)
         if last_snap:
             camp["last_candle_time"] = last_snap
@@ -643,6 +645,8 @@ def _costruisci_campagna_ombra(
         "signal_stop_price": None,
         "signal_candle_tk_active": False,
         "signal_stop_price_tk": None,
+        "af_entry_stop_price": None,
+        "af_entry_stop_kind": None,
         "current_tk": tk_init,
         "current_kj": kj_init,
         "core_candles_elapsed": 0,
