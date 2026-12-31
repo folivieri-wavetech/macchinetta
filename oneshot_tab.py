@@ -352,8 +352,8 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
 
         st.markdown("<hr style='margin-top:8px; margin-bottom:10px; border-top:1px solid rgba(255,255,255,0.12);'>", unsafe_allow_html=True)
 
-        sub_pf, sub_cfg, sub_bt, sub_hist, sub_rst = st.tabs([
-            "💼 Pfoglio & Live", "⚙️ Parametri & Strumenti", "🧪 Backtest Locale", "📜 Storico & Journal", "🧨 Azzera DB"
+        sub_pf, sub_hist, sub_cfg, sub_bt, sub_rst = st.tabs([
+            "💼 Pfoglio & Live", "📜 Storico & Journal", "⚙️ Parametri & Strumenti", "🧪 Backtest Locale", "🧨 Azzera DB"
         ])
 
         with sub_pf:
@@ -416,40 +416,6 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                         "Scade": _fmt_ts_rome(o.get("expires_at")),
                     })
                 st.dataframe(pd.DataFrame(r_wo), use_container_width=True, hide_index=True)
-
-            st.markdown(f"#### 📌 Posizioni OneShot Simulate ({len(positions)})")
-            if not positions:
-                st.info("Nessuna posizione simulata aperta.")
-            else:
-                r_pos = []
-                for ep, p in positions.items():
-                    mkt = markets_by_epic.get(ep, {})
-                    dec_p = int(mkt.get("decimali", 2))
-                    pnl_p = _calcola_pnl_aperto_oneshot({ep: p}, markets_by_epic, quotes_st, prezzi_live)
-                    r_p = float(p.get("risk_eur", 0.0) or 0.0)
-                    r_mult_s = f" ({pnl_p / r_p:+.2f}R)" if r_p > 0 else ""
-                    m_p = p.get("margin_eur")
-                    if m_p is None:
-                        m_p = float(p.get("notional_eur", 0.0) or 0.0) * (float(mkt.get("margin_pct", 5.0) or 5.0) / 100.0)
-                    exit_lbl = (
-                        f"In corso (EOD {int(mkt.get('eod_hour_rome', 17)):02d}:00)"
-                        if strat.get("respect_eod", True)
-                        else "In corso"
-                    )
-                    r_pos.append({
-                        "Strumento": p.get("name", ""),
-                        "Dir": p.get("direction", ""),
-                        "Contratti": p.get("size", 0),
-                        "Margine €": f"{_fmt_eur(m_p)} €",
-                        "Rischio €": f"{_fmt_eur(r_p)} €",
-                        "Ora Entrata": _fmt_ts_rome(p.get("entry_ts")),
-                        "Ora Uscita": exit_lbl,
-                        "Entry": f"{float(p.get('entry_fill', 0)):.{dec_p}f}",
-                        "SL": f"{float(p.get('stop', 0)):.{dec_p}f}" + (" (TRAIL)" if p.get("trail_active") else ""),
-                        "TP": f"{float(p.get('target', 0)):.{dec_p}f}" if p.get("target") is not None else "EOD",
-                        "P/L €": f"{'+' if pnl_p > 0 else ''}{_fmt_eur(pnl_p)} €{r_mult_s}",
-                    })
-                st.dataframe(pd.DataFrame(r_pos), use_container_width=True, hide_index=True)
 
         with sub_cfg:
             st.markdown("#### ⚙️ Parametri Strategia OneShot (ORB B1 — Liberamente Ottimizzabile)")
