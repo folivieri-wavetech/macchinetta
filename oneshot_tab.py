@@ -13,6 +13,8 @@ from macchinetta_oneshot import (
     equity_eur,
     eur_per_price_unit,
     get_default_oneshot_config,
+    is_hourly_range_hour,
+    market_timeframe_hours,
     rome_parts,
     run_backtest_oneshot,
     salva_oneshot_state,
@@ -140,6 +142,17 @@ def _is_finestra_strumento_aperta(market: dict, now_ms: float | None = None) -> 
     return dt.hour >= start_h or dt.hour < eod_h
 
 
+def _next_b1_completion_hour_rome(market: dict, now_ms: float) -> int | None:
+    """Restituisce l'ora di chiusura della prossima candela range B1 attesa oggi, o None se terminate."""
+    dt = datetime.datetime.fromtimestamp(float(now_ms) / 1000.0, tz=datetime.timezone.utc).astimezone(_TZ_ROME)
+    tf_h = market_timeframe_hours(market)
+    comp_hours = sorted({h + tf_h for h in range(24) if is_hourly_range_hour(market, h)})
+    for ch in comp_hours:
+        if ch > dt.hour:
+            return ch
+    return None
+
+
 def _build_sintesi_strumenti_html(
     enabled_markets: list[dict],
     ranges: dict,
@@ -150,6 +163,7 @@ def _build_sintesi_strumenti_html(
     markets_by_epic: dict,
     eq_live: float,
     now_ms: float | None = None,
+    working_orders: dict | None = None,
 ) -> str:
     """Costruisce la tabella HTML compatta (100% width, zero scroll orizzontale) per Sintesi strumenti LIVE."""
     now_ref_ms = float(now_ms) if now_ms is not None else (time.time() * 1000.0)
@@ -185,7 +199,14 @@ def _build_sintesi_strumenti_html(
         else:
             live_html = "<span style='color:#64748b;'>-</span>"
 
-        if rng.get("low") is not None and rng.get("high") is not None:
+        pos_m = positions.get(ep)
+        has_wo = any(
+            isinstance(wo, dict) and wo.get("epic") == ep
+            for wo in (working_orders or {}).values()
+        )
+        is_open_win = _is_finestra_strumento_aperta(m, now_ms=now_ref_ms)
+
+        if (pos_m or has_wo) and rng.get("low") is not None and rng.get("high") is not None:
             r_lo = float(rng["low"])
             r_hi = float(rng["high"])
             w_pt = r_hi - r_lo
@@ -193,10 +214,18 @@ def _build_sintesi_strumenti_html(
                 f"<div style='color:#e2e8f0;'>{r_lo:.{dec_m}f}–{r_hi:.{dec_m}f}</div>"
                 f"<div style='color:#94a3b8; font-size:0.68rem;'>{w_pt:.{min(dec_m, 2)}f} pt</div>"
             )
+        elif is_open_win and not pos_m and not has_wo:
+            next_h = _next_b1_completion_hour_rome(m, now_ref_ms)
+            if next_h is not None:
+                range_html = (
+                    "<div style='color:#FFD700; font-weight:700;'>RICALCOLO</div>"
+                    f"<div style='color:#cbd5e1; font-size:0.68rem;'>ore {next_h:02d}.00</div>"
+                )
+            else:
+                range_html = "<span style='color:#64748b;'>-</span>"
         else:
             range_html = "<span style='color:#64748b;'>-</span>"
 
-        pos_m = positions.get(ep)
         row_bg = "rgba(255,255,255,0.02)" if idx_r % 2 == 0 else "transparent"
 
         if pos_m:
@@ -249,7 +278,6 @@ def _build_sintesi_strumenti_html(
 
         sh_m = int(m.get("range_start_hour_rome", 9) or 0)
         eh_m = int(m.get("eod_hour_rome", 17) or 0)
-        is_open_win = _is_finestra_strumento_aperta(m, now_ms=now_ref_ms)
         if is_open_win:
             finestra_html = (
                 "<span style='display:inline-block; padding:2px 6px; border-radius:4px; "
@@ -648,6 +676,7 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                         closed_pf=closed_pf,
                         markets_by_epic=markets_by_epic,
                         eq_live=eq_live,
+                        working_orders=working_orders,
                     )
                 )
             else:

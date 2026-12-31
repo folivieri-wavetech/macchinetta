@@ -194,13 +194,37 @@ class TestOneShotH2(unittest.TestCase):
             self.assertNotIn(dax_ep, st_after["ranges"])
             self.assertIn(gold_ep, st_after["ranges"])
 
-        # Verifica filtro difensivo UI in _build_sintesi_strumenti_html
-        today_k, _ = rome_parts(py_time.time() * 1000.0)
+        # Verifica filtro difensivo UI + Finestra OPEN/CLOSE + RICALCOLO in _build_sintesi_strumenti_html
+        now_ms_ui = _ts_rome(2026, 12, 31, 18, 5, 0)
+        today_k = "2026-12-31"
         mkt_map = {m["epic"]: m for m in cfg["markets"] if m.get("enabled")}
-        html_out = _build_sintesi_strumenti_html(
+        # Con ordine pendente su Gold: mostra il range attivo di oggi e filtra DAX di ieri
+        html_wo = _build_sintesi_strumenti_html(
             enabled_markets=[mkt_map[dax_ep], mkt_map[gold_ep]],
             ranges={
                 dax_ep: {"day_key": "2020-01-01", "high": 26634.5, "low": 26533.8, "status": "ambiguous"},
+                gold_ep: {"day_key": today_k, "high": 3576.99, "low": 3528.15, "status": "waiting"},
+            },
+            quotes_st={},
+            prezzi_live={},
+            positions={},
+            closed_pf=[],
+            markets_by_epic=mkt_map,
+            eq_live=15000.0,
+            now_ms=now_ms_ui,
+            working_orders={"W1": {"epic": gold_ep, "direction": "LONG"}},
+        )
+        self.assertNotIn("26533.8", html_wo)
+        self.assertNotIn("Finestra saltata", html_wo)
+        self.assertIn("3528.15–3576.99", html_wo)
+        self.assertIn(">CLOSE<", html_wo)
+        self.assertIn(">OPEN<", html_wo)
+
+        # Senza ordini né posizioni su Gold OPEN alle 18:05: nasconde il vecchio range e mostra RICALCOLO ore 19.00
+        html_recalc = _build_sintesi_strumenti_html(
+            enabled_markets=[mkt_map[dax_ep], mkt_map[gold_ep]],
+            ranges={
+                dax_ep: {"day_key": today_k, "high": 26634.5, "low": 26533.8, "status": "done"},
                 gold_ep: {"day_key": today_k, "high": 3576.99, "low": 3528.15, "status": "done"},
             },
             quotes_st={},
@@ -209,10 +233,12 @@ class TestOneShotH2(unittest.TestCase):
             closed_pf=[],
             markets_by_epic=mkt_map,
             eq_live=15000.0,
+            now_ms=now_ms_ui,
+            working_orders={},
         )
-        self.assertNotIn("26533.8", html_out)
-        self.assertNotIn("Finestra saltata", html_out)
-        self.assertIn("3528.15–3576.99", html_out)
+        self.assertNotIn("3528.15–3576.99", html_recalc)
+        self.assertIn("RICALCOLO", html_recalc)
+        self.assertIn("ore 19.00", html_recalc)
 
     def test_real_4m_ig_archives_run_backtest_oneshot(self):
         cfg = get_default_oneshot_config()
