@@ -13,7 +13,6 @@ from macchinetta_oneshot import (
     equity_eur,
     eur_per_price_unit,
     get_default_oneshot_config,
-    leggi_oneshot_journal,
     rome_parts,
     run_backtest_oneshot,
     salva_oneshot_state,
@@ -291,10 +290,43 @@ def _fmt_price_oneshot(val, dec: int = 2) -> str:
         return "0"
 
 
-def _build_storico_chiuse_html(closed_list: list[dict], markets_by_epic: dict) -> str:
-    """Costruisce la tabella HTML stilizzata per 📜 Storico Operazioni OneShot Chiuse."""
+def _trade_day_key_rome(trade: dict) -> str:
+    """Restituisce la chiave YYYY-MM-DD (Europe/Rome) di chiusura (o apertura fallback) di un trade."""
+    ts_ref = trade.get("exit_ts") or trade.get("entry_ts")
+    if not ts_ref:
+        return ""
+    try:
+        return rome_parts(float(ts_ref))[0]
+    except Exception:
+        return ""
+
+
+def _filtra_chiuse_ultimi_n_giorni(closed_list: list[dict], max_days: int = 5) -> tuple[list[dict], list[str]]:
+    """Mantiene le sole operazioni degli ultimi max_days giorni operativi distinti (FIFO: al 6° esce il 1°)."""
+    if max_days <= 0 or not closed_list:
+        return [], []
+    days_present = sorted({dk for c in closed_list for dk in (_trade_day_key_rome(c),) if dk})
+    if not days_present:
+        return [], []
+    keep_days = days_present[-max_days:]
+    keep_set = set(keep_days)
+    filtered = [c for c in closed_list if _trade_day_key_rome(c) in keep_set]
+    return filtered, keep_days
+
+
+def _build_storico_chiuse_html(
+    closed_list: list[dict],
+    markets_by_epic: dict,
+    show_strumento: bool = True,
+    max_rows: int | None = 150,
+    show_total_footer: bool = False,
+) -> str:
+    """Costruisce la tabella HTML stilizzata per 📜 Storico Operazioni OneShot Chiuse (principale o per strumento)."""
+    subset = closed_list[-max_rows:] if (max_rows is not None and max_rows > 0) else closed_list
     rows_html = []
-    for idx_r, c in enumerate(reversed(closed_list[-150:])):
+    tot_pnl = 0.0
+    wins = 0
+    for idx_r, c in enumerate(reversed(subset)):
         ep = c.get("epic", "")
         dec_m = int(markets_by_epic.get(ep, {}).get("decimali", 2) or 2)
         name_txt = html.escape(str(c.get("name", "") or ""))
@@ -311,6 +343,9 @@ def _build_storico_chiuse_html(closed_list: list[dict], markets_by_epic: dict) -
         motivo_txt = html.escape(str(c.get("exit_reason", "") or "-").strip().upper())
 
         pnl_val = float(c.get("pnl_eur", 0.0) or 0.0)
+        tot_pnl += pnl_val
+        if pnl_val > 0:
+            wins += 1
         pnl_col = "#22c55e" if pnl_val > 0 else ("#ff4b4b" if pnl_val < 0 else "#cbd5e1")
         pnl_sign = "+" if pnl_val > 0 else ""
         pnl_txt = f"{pnl_sign}{_fmt_eur(pnl_val)} €"
@@ -325,9 +360,14 @@ def _build_storico_chiuse_html(closed_list: list[dict], markets_by_epic: dict) -
             f"<div style='color:{dir_col}; font-size:0.86rem; font-weight:700; line-height:1.25;'>{html.escape(px_out)}</div>"
         )
 
+        str_td = (
+            f"<td style='padding:8px 10px; text-align:left; vertical-align:middle; color:#FFD700; font-weight:700;'>{name_txt}</td>"
+            if show_strumento
+            else ""
+        )
         rows_html.append(
             f"<tr style='background:{row_bg}; border-bottom:1px solid rgba(255,255,255,0.07);'>"
-            f"<td style='padding:8px 10px; text-align:left; vertical-align:middle; color:#FFD700; font-weight:700;'>{name_txt}</td>"
+            f"{str_td}"
             f"<td style='padding:8px 8px; text-align:center; vertical-align:middle; color:{dir_col}; font-weight:700;'>{html.escape(dir_raw)}</td>"
             f"<td style='padding:8px 8px; text-align:center; vertical-align:middle; color:#FFD700; font-weight:700;'>{size_val:.1f}</td>"
             f"<td style='padding:8px 8px; text-align:center; vertical-align:middle;'>{entrata_html}</td>"
@@ -337,23 +377,54 @@ def _build_storico_chiuse_html(closed_list: list[dict], markets_by_epic: dict) -
             "</tr>"
         )
 
+    if show_strumento:
+        colgroup_html = (
+            "<col style='width:18%;'><col style='width:10%;'><col style='width:9%;'>"
+            "<col style='width:19%;'><col style='width:19%;'><col style='width:12%;'><col style='width:13%;'>"
+        )
+        th_str = "<th style='padding:8px 10px; text-align:left;'>Strumento</th>"
+        n_cols = 7
+    else:
+        colgroup_html = (
+            "<col style='width:12%;'><col style='width:10%;'>"
+            "<col style='width:23%;'><col style='width:23%;'><col style='width:15%;'><col style='width:17%;'>"
+        )
+        th_str = ""
+        n_cols = 6
+
+    if not rows_html:
+        rows_html.append(
+            f"<tr><td colspan='{n_cols}' style='padding:12px 10px; text-align:center; color:#94a3b8;'>"
+            "Nessuna operazione chiusa in questa finestra.</td></tr>"
+        )
+
+    footer_html = ""
+    if show_total_footer and subset:
+        tot_col = "#22c55e" if tot_pnl > 0 else ("#ff4b4b" if tot_pnl < 0 else "#cbd5e1")
+        tot_sign = "+" if tot_pnl > 0 else ""
+        losses = len(subset) - wins
+        lbl_colspan = n_cols - 1
+        footer_html = (
+            "<tfoot>"
+            "<tr style='background:rgba(255,215,0,0.06); border-top:1px solid rgba(255,215,0,0.28); font-weight:700;'>"
+            f"<td colspan='{lbl_colspan}' style='padding:8px 10px; text-align:left; color:#FFD700; font-size:0.78rem;'>"
+            f"TOTALE ({len(subset)} trade · {wins}W / {losses}L)</td>"
+            f"<td style='padding:8px 10px; text-align:center; color:{tot_col}; font-size:0.86rem; white-space:nowrap;'>"
+            f"{html.escape(f'{tot_sign}{_fmt_eur(tot_pnl)} €')}</td>"
+            "</tr>"
+            "</tfoot>"
+        )
+
+    scroll_style = "max-height:540px; overflow-y:auto; " if show_strumento else ""
     return (
-        "<div style='max-height:540px; overflow-y:auto; border:1px solid rgba(255,255,255,0.09); border-radius:8px; background:#0f172a;'>"
+        f"<div style='{scroll_style}border:1px solid rgba(255,255,255,0.09); border-radius:8px; background:#0f172a;'>"
         "<table style='width:100%; border-collapse:collapse; table-layout:fixed; "
         "font-family:-apple-system,BlinkMacSystemFont,sans-serif; font-size:0.83rem;'>"
-        "<colgroup>"
-        "<col style='width:18%;'>"
-        "<col style='width:10%;'>"
-        "<col style='width:9%;'>"
-        "<col style='width:19%;'>"
-        "<col style='width:19%;'>"
-        "<col style='width:12%;'>"
-        "<col style='width:13%;'>"
-        "</colgroup>"
+        f"<colgroup>{colgroup_html}</colgroup>"
         "<thead>"
         "<tr style='position:sticky; top:0; z-index:1; background:#1e293b; color:#cbd5e1; "
         "border-bottom:1px solid #334155; font-size:0.74rem; text-transform:uppercase; letter-spacing:0.04em;'>"
-        "<th style='padding:8px 10px; text-align:left;'>Strumento</th>"
+        f"{th_str}"
         "<th style='padding:8px 8px; text-align:center;'>Dir</th>"
         "<th style='padding:8px 8px; text-align:center;'>Size</th>"
         "<th style='padding:8px 8px; text-align:center;'>Entrata</th>"
@@ -363,9 +434,58 @@ def _build_storico_chiuse_html(closed_list: list[dict], markets_by_epic: dict) -
         "</tr>"
         "</thead>"
         f"<tbody>{''.join(rows_html)}</tbody>"
+        f"{footer_html}"
         "</table>"
         "</div>"
     )
+
+
+def _build_storico_per_strumento_5gg_html(
+    closed_list: list[dict],
+    markets_by_epic: dict,
+    enabled_markets: list[dict],
+    max_days: int = 5,
+) -> tuple[str, list[str]]:
+    """Costruisce le 3 tabelle singole per strumento sugli ultimi max_days giorni operativi."""
+    trades_5d, keep_days = _filtra_chiuse_ultimi_n_giorni(closed_list, max_days=max_days)
+    ordered_epics: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for m in enabled_markets:
+        ep = m.get("epic", "")
+        if ep and ep not in seen:
+            ordered_epics.append((ep, m.get("name", ep)))
+            seen.add(ep)
+    for c in trades_5d:
+        ep = c.get("epic", "")
+        if ep and ep not in seen:
+            ordered_epics.append((ep, c.get("name") or markets_by_epic.get(ep, {}).get("name") or ep))
+            seen.add(ep)
+
+    blocks = []
+    for ep, m_name in ordered_epics:
+        tr_ep = [c for c in trades_5d if c.get("epic") == ep]
+        tot_ep = sum(float(c.get("pnl_eur", 0.0) or 0.0) for c in tr_ep)
+        tot_col = "#22c55e" if tot_ep > 0 else ("#ff4b4b" if tot_ep < 0 else "#cbd5e1")
+        tot_sign = "+" if tot_ep > 0 else ""
+        tbl_ep = _build_storico_chiuse_html(
+            tr_ep,
+            markets_by_epic,
+            show_strumento=False,
+            max_rows=None,
+            show_total_footer=True,
+        )
+        blocks.append(
+            "<div style='margin-top:14px;'>"
+            "<div style='display:flex; justify-content:space-between; align-items:center; "
+            "margin-bottom:6px; padding:0 2px;'>"
+            f"<span style='color:#FFD700; font-weight:700; font-size:0.95rem;'>{html.escape(str(m_name))}</span>"
+            f"<span style='color:#94a3b8; font-size:0.78rem;'>{len(tr_ep)} trade · "
+            f"<b style='color:{tot_col};'>{html.escape(f'{tot_sign}{_fmt_eur(tot_ep)} €')}</b></span>"
+            "</div>"
+            f"{tbl_ep}"
+            "</div>"
+        )
+    return "".join(blocks), keep_days
 
 
 def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
@@ -635,26 +755,15 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                 st.info("Nessuna operazione OneShot chiusa in archivio.")
             else:
                 st.html(_build_storico_chiuse_html(closed_all, markets_by_epic))
-
-            st.markdown("#### 🧾 Ultime Voci Journal / Skip IG")
-            j_rows = leggi_oneshot_journal(conto_selezionato, limit=80)
-            if not j_rows:
-                st.info("Journal vuoto.")
-            else:
-                st.dataframe(
-                    pd.DataFrame([
-                        {
-                            "Ora": _fmt_ts_rome(j.get("ts")),
-                            "Evento": j.get("kind", ""),
-                            "Strumento": j.get("name") or j.get("epic", ""),
-                            "Dir": j.get("direction", "-"),
-                            "Dettaglio": j.get("reason") or j.get("message") or j.get("boundary") or "-",
-                        }
-                        for j in j_rows
-                    ]),
-                    width="stretch",
-                    hide_index=True,
+                html_5gg, keep_days_5gg = _build_storico_per_strumento_5gg_html(
+                    closed_all, markets_by_epic, enabled_markets, max_days=5
                 )
+                if keep_days_5gg:
+                    d_from = f"{keep_days_5gg[0][8:10]}/{keep_days_5gg[0][5:7]}"
+                    d_to = f"{keep_days_5gg[-1][8:10]}/{keep_days_5gg[-1][5:7]}"
+                    span_txt = d_from if d_from == d_to else f"{d_from} → {d_to}"
+                    st.markdown(f"#### 📊 Operazioni Chiuse per Strumento — Ultimi 5 Giorni ({len(keep_days_5gg)}/5 gg · {span_txt})")
+                    st.html(html_5gg)
 
         with sub_rst:
             st.caption("Azzera posizioni simulate, working orders e P/L Pfoglio di OneShot preservando lo storico delle operazioni chiuse.")
