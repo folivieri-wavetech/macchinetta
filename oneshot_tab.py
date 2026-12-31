@@ -273,6 +273,101 @@ def _build_sintesi_strumenti_html(
     )
 
 
+def _fmt_price_oneshot(val, dec: int = 2) -> str:
+    """Formatta i prezzi OneShot rimuovendo artefatti float ma preservando eventuali tick/midpoint."""
+    try:
+        v = float(val or 0.0)
+        dec_i = max(int(dec or 2), 0)
+        max_dec = max(dec_i + 2, 3)
+        s = f"{v:.{max_dec}f}"
+        if "." in s:
+            whole, frac = s.split(".", 1)
+            frac = frac.rstrip("0")
+            if len(frac) < dec_i:
+                frac = frac.ljust(dec_i, "0")
+            return f"{whole}.{frac}" if frac else whole
+        return s
+    except Exception:
+        return "0"
+
+
+def _build_storico_chiuse_html(closed_list: list[dict], markets_by_epic: dict) -> str:
+    """Costruisce la tabella HTML stilizzata per 📜 Storico Operazioni OneShot Chiuse."""
+    rows_html = []
+    for idx_r, c in enumerate(reversed(closed_list[-150:])):
+        ep = c.get("epic", "")
+        dec_m = int(markets_by_epic.get(ep, {}).get("decimali", 2) or 2)
+        name_txt = html.escape(str(c.get("name", "") or ""))
+        dir_raw = str(c.get("direction", "") or "").strip().upper()
+        is_long = dir_raw == "LONG"
+        is_short = dir_raw == "SHORT"
+        dir_col = "#22c55e" if is_long else ("#FA8072" if is_short else "#e2e8f0")
+
+        size_val = float(c.get("size", 0.0) or 0.0)
+        ts_in = _fmt_ts_rome(c.get("entry_ts"))
+        ts_out = _fmt_ts_rome(c.get("exit_ts"))
+        px_in = _fmt_price_oneshot(c.get("entry_fill", 0.0), dec_m)
+        px_out = _fmt_price_oneshot(c.get("exit_fill", 0.0), dec_m)
+        motivo_txt = html.escape(str(c.get("exit_reason", "") or "-").strip().upper())
+
+        pnl_val = float(c.get("pnl_eur", 0.0) or 0.0)
+        pnl_col = "#22c55e" if pnl_val > 0 else ("#ff4b4b" if pnl_val < 0 else "#cbd5e1")
+        pnl_sign = "+" if pnl_val > 0 else ""
+        pnl_txt = f"{pnl_sign}{_fmt_eur(pnl_val)} €"
+
+        row_bg = "rgba(255,255,255,0.025)" if idx_r % 2 == 0 else "transparent"
+        entrata_html = (
+            f"<div style='color:{dir_col}; font-size:0.75rem; font-weight:600; line-height:1.25;'>{html.escape(ts_in)}</div>"
+            f"<div style='color:{dir_col}; font-size:0.86rem; font-weight:700; line-height:1.25;'>{html.escape(px_in)}</div>"
+        )
+        uscita_html = (
+            f"<div style='color:{dir_col}; font-size:0.75rem; font-weight:600; line-height:1.25;'>{html.escape(ts_out)}</div>"
+            f"<div style='color:{dir_col}; font-size:0.86rem; font-weight:700; line-height:1.25;'>{html.escape(px_out)}</div>"
+        )
+
+        rows_html.append(
+            f"<tr style='background:{row_bg}; border-bottom:1px solid rgba(255,255,255,0.07);'>"
+            f"<td style='padding:8px 10px; text-align:left; vertical-align:middle; color:#FFD700; font-weight:700;'>{name_txt}</td>"
+            f"<td style='padding:8px 8px; text-align:center; vertical-align:middle; color:{dir_col}; font-weight:700;'>{html.escape(dir_raw)}</td>"
+            f"<td style='padding:8px 8px; text-align:center; vertical-align:middle; color:#FFD700; font-weight:700;'>{size_val:.1f}</td>"
+            f"<td style='padding:8px 8px; text-align:center; vertical-align:middle;'>{entrata_html}</td>"
+            f"<td style='padding:8px 8px; text-align:center; vertical-align:middle;'>{uscita_html}</td>"
+            f"<td style='padding:8px 8px; text-align:center; vertical-align:middle; color:#FFD700; font-weight:700; letter-spacing:0.04em;'>{motivo_txt}</td>"
+            f"<td style='padding:8px 10px; text-align:center; vertical-align:middle; color:{pnl_col}; font-weight:700; white-space:nowrap;'>{html.escape(pnl_txt)}</td>"
+            "</tr>"
+        )
+
+    return (
+        "<div style='max-height:540px; overflow-y:auto; border:1px solid rgba(255,255,255,0.09); border-radius:8px; background:#0f172a;'>"
+        "<table style='width:100%; border-collapse:collapse; table-layout:fixed; "
+        "font-family:-apple-system,BlinkMacSystemFont,sans-serif; font-size:0.83rem;'>"
+        "<colgroup>"
+        "<col style='width:18%;'>"
+        "<col style='width:10%;'>"
+        "<col style='width:9%;'>"
+        "<col style='width:19%;'>"
+        "<col style='width:19%;'>"
+        "<col style='width:12%;'>"
+        "<col style='width:13%;'>"
+        "</colgroup>"
+        "<thead>"
+        "<tr style='position:sticky; top:0; z-index:1; background:#1e293b; color:#cbd5e1; "
+        "border-bottom:1px solid #334155; font-size:0.74rem; text-transform:uppercase; letter-spacing:0.04em;'>"
+        "<th style='padding:8px 10px; text-align:left;'>Strumento</th>"
+        "<th style='padding:8px 8px; text-align:center;'>Dir</th>"
+        "<th style='padding:8px 8px; text-align:center;'>Size</th>"
+        "<th style='padding:8px 8px; text-align:center;'>Entrata</th>"
+        "<th style='padding:8px 8px; text-align:center;'>Uscita</th>"
+        "<th style='padding:8px 8px; text-align:center;'>Motivo</th>"
+        "<th style='padding:8px 10px; text-align:center;'>P/L €</th>"
+        "</tr>"
+        "</thead>"
+        f"<tbody>{''.join(rows_html)}</tbody>"
+        "</table>"
+        "</div>"
+    )
+
+
 def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
     """Renderizza la tab isolata OneShot (strategia ORB B1 in Simulazione Ombra + Backtest)."""
 
@@ -539,21 +634,7 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
             if not closed_all:
                 st.info("Nessuna operazione OneShot chiusa in archivio.")
             else:
-                df_hist = pd.DataFrame([
-                    {
-                        "Strumento": c.get("name", ""),
-                        "Dir": c.get("direction", ""),
-                        "Size": c.get("size", 0),
-                        "Ingresso": _fmt_ts_rome(c.get("entry_ts")),
-                        "Uscita": _fmt_ts_rome(c.get("exit_ts")),
-                        "Entry": c.get("entry_fill", 0),
-                        "Exit": c.get("exit_fill", 0),
-                        "Motivo": c.get("exit_reason", ""),
-                        "P/L €": f"{float(c.get('pnl_eur', 0.0)):+.2f}",
-                    }
-                    for c in reversed(closed_all[-150:])
-                ])
-                st.dataframe(df_hist, use_container_width=True, hide_index=True)
+                st.html(_build_storico_chiuse_html(closed_all, markets_by_epic))
 
             st.markdown("#### 🧾 Ultime Voci Journal / Skip IG")
             j_rows = leggi_oneshot_journal(conto_selezionato, limit=80)
@@ -571,7 +652,7 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                         }
                         for j in j_rows
                     ]),
-                    use_container_width=True,
+                    width="stretch",
                     hide_index=True,
                 )
 
