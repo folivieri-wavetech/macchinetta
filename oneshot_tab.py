@@ -118,6 +118,28 @@ def _calcola_pnl_aperto_oneshot(positions: dict, markets_by_epic: dict, quotes_s
     return round(tot, 2)
 
 
+def _is_finestra_strumento_aperta(market: dict, now_ms: float | None = None) -> bool:
+    """True se lo strumento è attualmente dentro la finestra temporale operativa (Lun-Ven, fuori rollover)."""
+    if not market or not market.get("enabled", True):
+        return False
+    ts_s = (float(now_ms) / 1000.0) if now_ms is not None else time.time()
+    dt = datetime.datetime.fromtimestamp(ts_s, tz=datetime.timezone.utc).astimezone(_TZ_ROME)
+    wd = dt.weekday()
+    # Weekend o pausa rollover OneShot: tutto chiuso
+    if wd == 5 or (wd == 4 and dt.hour >= 23) or (wd == 6 and dt.hour < 22):
+        return False
+    if wd == 6 and (dt.hour > 21 or (dt.hour == 21 and dt.minute >= 58)):
+        return False
+    if wd < 5 and ((dt.hour == 22 and dt.minute >= 45) or dt.hour == 23 or (dt.hour == 0 and dt.minute < 15)):
+        return False
+
+    start_h = int(market.get("range_start_hour_rome", 9) or 0)
+    eod_h = int(market.get("eod_hour_rome", 17) or 0)
+    if start_h <= eod_h:
+        return start_h <= dt.hour < eod_h
+    return dt.hour >= start_h or dt.hour < eod_h
+
+
 def _build_sintesi_strumenti_html(
     enabled_markets: list[dict],
     ranges: dict,
@@ -127,9 +149,11 @@ def _build_sintesi_strumenti_html(
     closed_pf: list[dict],
     markets_by_epic: dict,
     eq_live: float,
+    now_ms: float | None = None,
 ) -> str:
     """Costruisce la tabella HTML compatta (100% width, zero scroll orizzontale) per Sintesi strumenti LIVE."""
-    today_key, _ = rome_parts(time.time() * 1000.0)
+    now_ref_ms = float(now_ms) if now_ms is not None else (time.time() * 1000.0)
+    today_key, _ = rome_parts(now_ref_ms)
     pnl_oggi_by_ep = {}
     trades_oggi_by_ep = {}
     for c_tr in closed_pf:
@@ -225,6 +249,20 @@ def _build_sintesi_strumenti_html(
 
         sh_m = int(m.get("range_start_hour_rome", 9) or 0)
         eh_m = int(m.get("eod_hour_rome", 17) or 0)
+        is_open_win = _is_finestra_strumento_aperta(m, now_ms=now_ref_ms)
+        if is_open_win:
+            finestra_html = (
+                "<span style='display:inline-block; padding:2px 6px; border-radius:4px; "
+                "background:rgba(34,197,94,0.14); border:1px solid rgba(34,197,94,0.35); "
+                "color:#22c55e; font-weight:700; font-size:0.70rem; letter-spacing:0.04em;'>OPEN</span>"
+            )
+        else:
+            finestra_html = (
+                "<span style='display:inline-block; padding:2px 6px; border-radius:4px; "
+                "background:rgba(255,75,75,0.14); border:1px solid rgba(255,75,75,0.35); "
+                "color:#ff4b4b; font-weight:700; font-size:0.70rem; letter-spacing:0.04em;'>CLOSE</span>"
+            )
+
         mkt_html = (
             f"<div style='color:#f8fafc; font-weight:700;'>{html.escape(m['name'])}</div>"
             f"<div style='color:#94a3b8; font-size:0.68rem;'>H{tf_m} · {sh_m:02d}-{eh_m:02d} · min {min_sz_m:g}</div>"
@@ -234,6 +272,7 @@ def _build_sintesi_strumenti_html(
             f"<tr style='background:{row_bg}; border-bottom:1px solid rgba(255,255,255,0.06);'>"
             f"<td style='padding:7px 8px; text-align:left; vertical-align:middle;'>{mkt_html}</td>"
             f"<td style='padding:7px 8px; text-align:left; vertical-align:middle;'>{stato_html}</td>"
+            f"<td style='padding:7px 6px; text-align:center; vertical-align:middle;'>{finestra_html}</td>"
             f"<td style='padding:7px 8px; text-align:center; vertical-align:middle;'>{ctr_marg_html}</td>"
             f"<td style='padding:7px 6px; text-align:center; vertical-align:middle;'>{live_html}</td>"
             f"<td style='padding:7px 6px; text-align:center; vertical-align:middle;'>{range_html}</td>"
@@ -248,18 +287,20 @@ def _build_sintesi_strumenti_html(
         "overflow:hidden; font-family:-apple-system,BlinkMacSystemFont,sans-serif; font-size:0.75rem;'>"
         "<colgroup>"
         "<col style='width:14%;'>"
-        "<col style='width:23%;'>"
-        "<col style='width:16%;'>"
-        "<col style='width:12%;'>"
-        "<col style='width:15%;'>"
-        "<col style='width:10%;'>"
-        "<col style='width:10%;'>"
+        "<col style='width:21%;'>"
+        "<col style='width:8%;'>"
+        "<col style='width:14%;'>"
+        "<col style='width:11%;'>"
+        "<col style='width:14%;'>"
+        "<col style='width:9%;'>"
+        "<col style='width:9%;'>"
         "</colgroup>"
         "<thead>"
         "<tr style='background:#1e293b; color:#cbd5e1; border-bottom:1px solid #334155; "
         "font-size:0.70rem; text-transform:uppercase; letter-spacing:0.03em;'>"
         "<th style='padding:6px 8px; text-align:left;'>Strumento</th>"
         "<th style='padding:6px 8px; text-align:left;'>Stato Live</th>"
+        "<th style='padding:6px 6px; text-align:center;'>Finestra</th>"
         "<th style='padding:6px 8px; text-align:center;'>Contratti / Margine</th>"
         "<th style='padding:6px 6px; text-align:center;'>Bid / Ask</th>"
         "<th style='padding:6px 6px; text-align:center;'>Range B1</th>"
