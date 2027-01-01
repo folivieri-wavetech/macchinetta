@@ -13,6 +13,7 @@ from macchinetta_oneshot import (
     OneShotEngine,
     carica_candele_backtest_oneshot,
     carica_oneshot_state,
+    compute_proportional_min_size,
     get_default_oneshot_config,
     merge_oneshot_config,
     salva_candela_oneshot,
@@ -23,7 +24,8 @@ from macchinetta_oneshot import (
 class TestOneShotUsdMigration(unittest.TestCase):
     def test_defaults_use_usd_epics_for_gold_and_us500(self):
         cfg = get_default_oneshot_config()
-        self.assertEqual(cfg["schema_version"], 14)
+        self.assertEqual(cfg["schema_version"], 15)
+        self.assertTrue(cfg["auto_scale_min_size"])
         self.assertEqual(cfg["execution_mode"], "LIVE_IG")
         self.assertFalse(cfg["compound"])
         self.assertFalse(cfg["strategy"]["require_min_working_dist"])
@@ -77,7 +79,7 @@ class TestOneShotUsdMigration(unittest.TestCase):
             json.dump(v10_state, f)
 
         loaded = carica_oneshot_state(tmp)
-        self.assertEqual(loaded["config"]["schema_version"], 14)
+        self.assertEqual(loaded["config"]["schema_version"], 15)
         self.assertEqual(loaded["config"]["execution_mode"], "LIVE_IG")
         self.assertFalse(loaded["config"]["strategy"]["require_min_working_dist"])
         self.assertAlmostEqual(loaded["config"]["strategy"]["target_r"], 3.0, places=2)
@@ -125,7 +127,7 @@ class TestOneShotUsdMigration(unittest.TestCase):
         with open(os.path.join(tmp, "oneshot_state.json"), "w", encoding="utf-8") as f:
             json.dump(v11_state, f)
         loaded11 = carica_oneshot_state(tmp)
-        self.assertEqual(loaded11["config"]["schema_version"], 14)
+        self.assertEqual(loaded11["config"]["schema_version"], 15)
         self.assertEqual(loaded11["config"]["execution_mode"], "LIVE_IG")
         self.assertFalse(loaded11["config"]["strategy"]["require_min_working_dist"])
         self.assertAlmostEqual(loaded11["config"]["strategy"]["target_r"], 3.0, places=2)
@@ -170,7 +172,7 @@ class TestOneShotUsdMigration(unittest.TestCase):
             json.dump(v7_state, f)
 
         loaded = carica_oneshot_state(tmp)
-        self.assertEqual(loaded["config"]["schema_version"], 14)
+        self.assertEqual(loaded["config"]["schema_version"], 15)
         self.assertEqual(loaded["config"]["execution_mode"], "LIVE_IG")
         self.assertTrue(loaded["config"]["enabled"])
         self.assertAlmostEqual(loaded["config"]["strategy"]["target_r"], 3.0, places=2)
@@ -263,16 +265,54 @@ class TestOneShotUsdMigration(unittest.TestCase):
         self.assertEqual(bars[1]["ts"], 1798578000000)
         self.assertIn("Archivio IG + Streaming", lbl)
 
-    def test_v13_target_r_migrates_to_v14_3r_and_v14_preserves_custom(self):
-        cfg_v13 = {"schema_version": 13, "strategy": {"target_r": 2.0}}
-        migrated = merge_oneshot_config(cfg_v13)
-        self.assertEqual(migrated["schema_version"], 14)
+    def test_v14_migrates_to_v15_and_auto_scales_min_size_by_capital(self):
+        cfg_v14_custom = {
+            "schema_version": 14,
+            "enabled": True,
+            "capital_eur": 10000.0,
+            "compound": True,
+            "strategy": {"target_r": 2.0, "max_losses_per_day_per_market": 0},
+        }
+        migrated = merge_oneshot_config(cfg_v14_custom)
+        self.assertEqual(migrated["schema_version"], 15)
+        self.assertTrue(migrated["enabled"])
+        self.assertEqual(migrated["capital_eur"], 10000.0)
+        # I parametri standard vengono congelati ai valori ufficiali
+        self.assertFalse(migrated["compound"])
         self.assertAlmostEqual(migrated["strategy"]["target_r"], 3.0, places=2)
+        self.assertEqual(migrated["strategy"]["max_losses_per_day_per_market"], 1)
+        by_name_10k = {m["name"]: m for m in migrated["markets"]}
+        self.assertEqual(by_name_10k["DAX 40"]["min_size"], 0.5)
+        self.assertEqual(by_name_10k["Spot Gold"]["min_size"], 2.6)
+        self.assertEqual(by_name_10k["US 500 Cash"]["min_size"], 2.6)
 
-        cfg_v14_custom = {"schema_version": 14, "strategy": {"target_r": 2.5}}
-        preserved = merge_oneshot_config(cfg_v14_custom)
-        self.assertEqual(preserved["schema_version"], 14)
-        self.assertAlmostEqual(preserved["strategy"]["target_r"], 2.5, places=2)
+        # Verifica scala proporzionale su altri capitali e rispetto minimi reali IG
+        dax_m = {"epic": "IX.D.DAX.IFMM.IP", "name": "DAX 40"}
+        gold_m = {"epic": "CS.D.CFEGOLD.CEB.IP", "name": "Spot Gold"}
+        us_m = {"epic": "IX.D.SPTRD.IEB.IP", "name": "US 500 Cash"}
+
+        self.assertEqual(compute_proportional_min_size(dax_m, 15000.0), 0.8)
+        self.assertEqual(compute_proportional_min_size(gold_m, 15000.0), 4.0)
+        self.assertEqual(compute_proportional_min_size(us_m, 15000.0), 4.0)
+
+        self.assertEqual(compute_proportional_min_size(dax_m, 5000.0), 0.5)   # pavimento IG 0.5
+        self.assertEqual(compute_proportional_min_size(gold_m, 5000.0), 1.3)
+        self.assertEqual(compute_proportional_min_size(us_m, 5000.0), 1.3)
+
+        self.assertEqual(compute_proportional_min_size(dax_m, 3000.0), 0.5)   # pavimento IG 0.5
+        self.assertEqual(compute_proportional_min_size(gold_m, 3000.0), 0.8)
+        self.assertEqual(compute_proportional_min_size(us_m, 3000.0), 1.0)    # pavimento IG 1.0
+
+        self.assertEqual(compute_proportional_min_size(dax_m, 30000.0), 1.6)
+        self.assertEqual(compute_proportional_min_size(gold_m, 30000.0), 8.0)
+        self.assertEqual(compute_proportional_min_size(us_m, 30000.0), 8.0)
+
+        # In v15 anche cambiare solo capital_eur aggiorna automaticamente min_size
+        cfg_20k = merge_oneshot_config({"schema_version": 15, "capital_eur": 20000.0})
+        by_name_20k = {m["name"]: m for m in cfg_20k["markets"]}
+        self.assertEqual(by_name_20k["DAX 40"]["min_size"], 1.0)
+        self.assertEqual(by_name_20k["Spot Gold"]["min_size"], 5.3)
+        self.assertEqual(by_name_20k["US 500 Cash"]["min_size"], 5.3)
 
 
 if __name__ == "__main__":

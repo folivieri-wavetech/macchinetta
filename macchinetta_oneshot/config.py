@@ -1,7 +1,18 @@
 import copy
+import math
 
 # Parametri congelati t=0 derivati da ORB B1 e certificati su FIORDOK_DEMO IG Italia.
-# Modificabili liberamente in locale/Dashboard senza alcuna dipendenza esterna.
+# Standard ufficiali congelati da codice (unica leva operativa UI: Capitale OneShot).
+
+ONESHOT_BASE_CAPITAL_EUR = 15000.0
+# Base 15.000 EUR: Gold 5.0 / US500 5.0 / DAX 1.0 con tolleranza -20% (4.0 / 4.0 / 0.8),
+# rispettando sempre i minimi reali IG Italia (0.5 DAX / 0.1 Gold / 1.0 US500).
+ONESHOT_MIN_SIZE_SPECS = {
+    "IX.D.DAX.IFMM.IP": {"name": "DAX 40", "base_15k": 0.8, "ig_min": 0.5},
+    "CS.D.CFEGOLD.CEB.IP": {"name": "Spot Gold", "base_15k": 4.0, "ig_min": 0.1},
+    "IX.D.SPTRD.IEB.IP": {"name": "US 500 Cash", "base_15k": 4.0, "ig_min": 1.0},
+}
+_ONESHOT_MIN_SIZE_BY_NAME = {v["name"]: v for v in ONESHOT_MIN_SIZE_SPECS.values()}
 
 LEGACY_EUR_TO_USD_EPICS = {
     "CS.D.CFEGOLD.CBE.IP": "CS.D.CFEGOLD.CEB.IP",
@@ -239,10 +250,11 @@ DEFAULT_ONESHOT_FX_CATALOG = [
 ]
 
 DEFAULT_ONESHOT_CONFIG = {
-    "schema_version": 14,
+    "schema_version": 15,
     "enabled": False,                # Motore spento fino ad attivazione esplicita da Dashboard
     "execution_mode": "LIVE_IG",     # LIVE_IG (DEMO_IG / REALE_IG su conto IG) | OMBRA_SIM (simulazione isolata)
     "capital_eur": 15000.0,
+    "auto_scale_min_size": True,     # Scala min_size in proporzione a capital_eur (base 15k -> 4.0/4.0/0.8)
     "compound": False,
     "risk_per_trade_pct": 0.80,      # ~120.00 EUR su 15.000 EUR
     "max_positions": 5,
@@ -266,6 +278,38 @@ DEFAULT_ONESHOT_CONFIG = {
     },
     "markets": DEFAULT_ONESHOT_MARKETS + DEFAULT_ONESHOT_FX_CATALOG,
 }
+
+
+def compute_proportional_min_size(market: dict, capital_eur: float, size_step: float = 0.1) -> float:
+    """
+    Calcola la Min Size proporzionale al Capitale OneShot sulla base 15.000 EUR (4.0 Gold / 4.0 US500 / 0.8 DAX),
+    arrotondata per difetto a step e mai inferiore al minimo reale IG dello strumento.
+    """
+    epic = str((market or {}).get("epic", "")).strip()
+    name = str((market or {}).get("name", "")).strip()
+    spec = ONESHOT_MIN_SIZE_SPECS.get(epic) or _ONESHOT_MIN_SIZE_BY_NAME.get(name)
+    if not spec:
+        return round(max(0.1, float((market or {}).get("min_size", 1.0) or 1.0)), 4)
+
+    cap = max(500.0, float(capital_eur or ONESHOT_BASE_CAPITAL_EUR))
+    step = float(size_step or (market or {}).get("size_step", 0.1) or 0.1)
+    if step <= 0:
+        step = 0.1
+    raw = float(spec["base_15k"]) * (cap / ONESHOT_BASE_CAPITAL_EUR)
+    scaled = math.floor((raw + 1e-9) / step) * step
+    return round(max(float(spec["ig_min"]), scaled), 4)
+
+
+def sync_markets_min_size_for_capital(markets: list[dict], capital_eur: float, size_step: float = 0.1) -> list[dict]:
+    """Aggiorna min_size degli strumenti ufficiali OneShot in proporzione a capital_eur."""
+    for m in (markets or []):
+        if not isinstance(m, dict):
+            continue
+        epic = str(m.get("epic", "")).strip()
+        name = str(m.get("name", "")).strip()
+        if epic in ONESHOT_MIN_SIZE_SPECS or name in _ONESHOT_MIN_SIZE_BY_NAME:
+            m["min_size"] = compute_proportional_min_size(m, capital_eur, size_step=size_step)
+    return markets
 
 
 def get_default_oneshot_config() -> dict:
@@ -417,11 +461,28 @@ def merge_oneshot_config(custom_cfg: dict = None) -> dict:
     if raw_ver < 14:
         cfg["strategy"]["target_r"] = 3.0
 
+    if raw_ver < 15:
+        std = get_default_oneshot_config()
+        cap_cur = float(cfg.get("capital_eur", std["capital_eur"]) or std["capital_eur"])
+        en_cur = bool(cfg.get("enabled", False))
+        mode_cur = cfg.get("execution_mode", "LIVE_IG")
+        cfg = std
+        cfg["capital_eur"] = cap_cur
+        cfg["enabled"] = en_cur
+        cfg["execution_mode"] = mode_cur
+
     for m in cfg.get("markets", []):
         if isinstance(m, dict):
             m["timeframe_hours"] = market_timeframe_hours(m)
 
-    cfg["schema_version"] = 14
+    if cfg.get("auto_scale_min_size", True):
+        sync_markets_min_size_for_capital(
+            cfg.get("markets", []),
+            float(cfg.get("capital_eur", ONESHOT_BASE_CAPITAL_EUR) or ONESHOT_BASE_CAPITAL_EUR),
+            float(cfg.get("size_step", 0.1) or 0.1),
+        )
+
+    cfg["schema_version"] = 15
     return cfg
 
 

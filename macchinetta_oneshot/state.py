@@ -112,11 +112,12 @@ def carica_oneshot_state(conto: str = None) -> dict:
         merged["config"] = merge_oneshot_config(raw.get("config"))
         raw_ver = int((raw.get("config") or {}).get("schema_version", 1) or 1)
         merged["mode"] = resolve_oneshot_execution_mode(merged["config"], conto=conto)
-        if raw_ver < 7:
+        if raw_ver < 7 or raw_ver < 15:
             new_cap = float(merged["config"].get("capital_eur", 15000.0) or 15000.0)
             merged["capital_eur"] = new_cap
-            realised = float(merged.get("realised_pnl_eur", 0.0) or 0.0)
-            merged["peak_equity_eur"] = round(new_cap + max(0.0, realised), 2)
+            if raw_ver < 7:
+                realised = float(merged.get("realised_pnl_eur", 0.0) or 0.0)
+                merged["peak_equity_eur"] = round(new_cap + max(0.0, realised), 2)
         for dict_k in ("day", "ranges", "working_orders", "positions", "last_processed_ts", "quotes", "counters", "runner_status"):
             if isinstance(raw.get(dict_k), dict):
                 if dict_k in ("day", "counters"):
