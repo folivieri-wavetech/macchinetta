@@ -2806,7 +2806,11 @@ else:
                         st.rerun()
                 st.markdown("<div style='margin: 4px 0;'></div>", unsafe_allow_html=True)
                 
-            if conti_reali:
+            mostra_preview_bongiolo = (
+                "BONGIOLO_REALE" not in [c.upper() for c in conti_reali]
+                and (is_manager or "BONGIOLO_DEMO" in [c.upper() for c in conti_disponibili])
+            )
+            if conti_reali or mostra_preview_bongiolo:
                 st.markdown("<p style='font-size: 0.78rem; font-weight: 700; color: #FFD700; margin: 8px 0 4px 0; letter-spacing: 0.8px;'>🟡 CONTI REALI</p>", unsafe_allow_html=True)
                 for cr in conti_reali:
                     nome_cr_clean = cr.replace("_REALE", "")
@@ -2824,6 +2828,20 @@ else:
                         st.session_state.conto_selezionato = cr
                         st.session_state.vista_sidebar = "CONTO"
                         st.rerun()
+                if mostra_preview_bongiolo:
+                    label_bongiolo_prev = (
+                        "🟡 BONGIOLO :orange[3.278,00 €]\n\n"
+                        "🟢 Connesso :gray[0,00 €]\n\n"
+                        "⚪ Disp : :green[3.278,00 €] :gray[0,00 €]"
+                    )
+                    if st.button(
+                        label_bongiolo_prev,
+                        key="side_acc_BONGIOLO_REALE_PREVIEW",
+                        type="secondary",
+                        width="stretch",
+                        help="Conto reale BONGIOLO (anteprima dimostrativa).",
+                    ):
+                        st.toast("🟡 Conto reale BONGIOLO (3.278,00 €) — anteprima dimostrativa.", icon="ℹ️")
                             
         renderizza_sidebar_conti()
                         
