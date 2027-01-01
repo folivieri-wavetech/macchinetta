@@ -9,7 +9,9 @@ from .config import (
     get_default_oneshot_config,
     market_timeframe_hours,
     merge_oneshot_config,
+    resolve_oneshot_execution_mode,
 )
+from .ig_live import OneShotIgLiveBroker
 from .ig_stream import (
     IgLightstreamerTLCP,
     parse_chart_hour_fields,
@@ -52,6 +54,8 @@ __all__ = [
     "LEGACY_EUR_TO_USD_EPICS",
     "IgLightstreamerTLCP",
     "OneShotEngine",
+    "OneShotIgLiveBroker",
+    "resolve_oneshot_execution_mode",
     "aggregate_candles_to_timeframe",
     "append_oneshot_journal",
     "apply_trailing_bar",

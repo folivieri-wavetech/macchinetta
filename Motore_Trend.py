@@ -48,6 +48,11 @@ from trend_deals_manager import (
     get_tutti_deal_trend_account,
     sincronizza_deal_trend_con_ig
 )
+try:
+    from oneshot_deals_manager import get_tutti_deal_oneshot_account
+except ImportError:
+    def get_tutti_deal_oneshot_account(_account_dir=None):
+        return set()
 
 # --- MAPPA TIMEFRAMES (IN MINUTI) ---
 TF_MAP = {
@@ -547,7 +552,9 @@ def invia_ordine_mercato(nome_strumento, epic, valuta, direzione, size, headers,
     MAX_TENTATIVI = 5
     for tentativo in range(1, MAX_TENTATIVI + 1): 
         try:
-            r = ig_api_request('POST', f"{BASE_URL}/positions/otc", headers, payload=p, timeout=10, logger_func=print_log)
+            payload_req = dict(p)
+            payload_req["dealReference"] = f"TR_{uuid.uuid4().hex[:20].upper()}"
+            r = ig_api_request('POST', f"{BASE_URL}/positions/otc", headers, payload=payload_req, timeout=10, logger_func=print_log)
             if r and r.status_code == 200:
                 deal_ref = r.json().get("dealReference")
                 real_level = None
@@ -568,7 +575,18 @@ def invia_ordine_mercato(nome_strumento, epic, valuta, direzione, size, headers,
                         time.sleep(1.0)
                         resp_p = ig_api_request('GET', f"{BASE_URL}/positions", headers, timeout=10, logger_func=print_log)
                         if resp_p and resp_p.status_code == 200:
-                            p_list = [pos for pos in resp_p.json().get('positions', []) if pos['market']['epic'] == epic and pos['position']['direction'] == dir_ig and abs(float(pos['position']['size']) - float(size)) < 0.001]
+                            try:
+                                excluded_oneshot = get_tutti_deal_oneshot_account(None)
+                            except Exception:
+                                excluded_oneshot = set()
+                            p_list = [
+                                pos for pos in resp_p.json().get('positions', [])
+                                if pos['market']['epic'] == epic
+                                and pos['position']['direction'] == dir_ig
+                                and abs(float(pos['position']['size']) - float(size)) < 0.001
+                                and str(pos.get('position', {}).get('dealId', '')).strip() not in excluded_oneshot
+                                and not str(pos.get('position', {}).get('dealReference', '')).startswith('OS_')
+                            ]
                             p_list.sort(key=lambda x: x.get('position', {}).get('createdDate', ''), reverse=True)
                             if p_list:
                                 real_level = float(p_list[0]['position']['level'])

@@ -15,6 +15,7 @@ from macchinetta_oneshot import (
     get_default_oneshot_config,
     is_hourly_range_hour,
     market_timeframe_hours,
+    resolve_oneshot_execution_mode,
     rome_parts,
     run_backtest_oneshot,
     salva_oneshot_state,
@@ -560,7 +561,7 @@ def _build_storico_per_strumento_5gg_html(
 
 
 def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
-    """Renderizza la tab isolata OneShot (strategia ORB B1 in Simulazione Ombra + Backtest)."""
+    """Renderizza la tab OneShot (strategia ORB B1 su IG Demo/Reale o Simulazione Ombra + Backtest)."""
 
     @st.fragment(run_every=15)
     def _render_fragment():
@@ -574,15 +575,23 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
         enabled_markets = [m for m in markets if m.get("enabled", False)]
 
         is_enabled = bool(cfg.get("enabled", False))
-        exec_mode = str(cfg.get("execution_mode", "OMBRA_SIM"))
+        eff_mode = resolve_oneshot_execution_mode(cfg, conto=conto_selezionato)
 
-        mode_badge = (
-            "<span style='background: rgba(192,132,252,0.18); border: 1px solid #c084fc; color: #e9d5ff; padding: 3px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 700;'>"
-            "🟣 SIMULAZIONE OMBRA ISOLATA · 0 ordini reali su IG</span>"
-            if exec_mode == "OMBRA_SIM"
-            else "<span style='background: rgba(234,179,8,0.18); border: 1px solid #eab308; color: #fef08a; padding: 3px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 700;'>"
-            "🟡 MODALITÀ DEMO IG</span>"
-        )
+        if eff_mode == "OMBRA_SIM":
+            mode_badge = (
+                "<span style='background: rgba(192,132,252,0.18); border: 1px solid #c084fc; color: #e9d5ff; padding: 3px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 700;'>"
+                "🟣 SIMULAZIONE OMBRA ISOLATA · 0 ordini reali su IG</span>"
+            )
+        elif eff_mode == "REALE_IG":
+            mode_badge = (
+                "<span style='background: rgba(239,68,68,0.20); border: 1px solid #ef4444; color: #fecaca; padding: 3px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 700;'>"
+                "🔴 MODALITÀ REALE IG · Ordini Reali su Conto Live</span>"
+            )
+        else:
+            mode_badge = (
+                "<span style='background: rgba(234,179,8,0.18); border: 1px solid #eab308; color: #fef08a; padding: 3px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 700;'>"
+                "🟡 MODALITÀ DEMO IG · Ordini Reali su Conto Demo</span>"
+            )
         run_badge = (
             "<span style='background: rgba(34,197,94,0.18); border: 1px solid #22c55e; color: #86efac; padding: 3px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 700;'>🟢 ATTIVO</span>"
             if is_enabled
@@ -645,8 +654,8 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
         with sub_pf:
             c_tog, c_info = st.columns([1.4, 3.6], vertical_alignment="center")
             with c_tog:
-                lbl_btn = "⏸️ Disattiva OneShot" if is_enabled else "▶️ Attiva Simulazione OneShot"
-                if st.button(lbl_btn, key=f"os_toggle_{conto_selezionato}", type="primary" if not is_enabled else "secondary", use_container_width=True, disabled=(not is_operativo)):
+                lbl_btn = "⏸️ Disattiva OneShot" if is_enabled else ("▶️ Attiva Simulazione OneShot" if eff_mode == "OMBRA_SIM" else "▶️ Attiva OneShot Live IG")
+                if st.button(lbl_btn, key=f"os_toggle_{conto_selezionato}", type="primary" if not is_enabled else "secondary", width="stretch", disabled=(not is_operativo)):
                     cfg["enabled"] = not is_enabled
                     state["config"] = cfg
                     salva_oneshot_state(conto_selezionato, state, bump_ui_seq=True)
@@ -724,10 +733,19 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                 new_stop_m = st.number_input("Stop (x Range)", min_value=0.1, max_value=3.0, value=float(strat.get("stop_range_mult", 0.5)), step=0.1, format="%.2f", key=f"os_stopm_{conto_selezionato}", disabled=(not is_operativo))
                 new_tgt_r = st.number_input("Target (multiplo R)", min_value=0.5, max_value=10.0, value=float(strat.get("target_r", 2.0)), step=0.25, format="%.2f", key=f"os_tgtr_{conto_selezionato}", disabled=(not is_operativo))
                 new_max_losses_day = st.number_input("Max Loss/Giorno per Strumento (0=∞)", min_value=0, max_value=10, value=int(strat.get("max_losses_per_day_per_market", 1)), step=1, key=f"os_mld_{conto_selezionato}", disabled=(not is_operativo))
+                cur_exec_opt = "OMBRA_SIM" if eff_mode == "OMBRA_SIM" else "LIVE_IG"
+                new_exec_mode = st.selectbox(
+                    "Modalità Esecuzione",
+                    ["LIVE_IG", "OMBRA_SIM"],
+                    index=(0 if cur_exec_opt == "LIVE_IG" else 1),
+                    format_func=lambda x: "LIVE IG (Ordini su IG)" if x == "LIVE_IG" else "OMBRA_SIM (Solo Simulazione)",
+                    key=f"os_mode_{conto_selezionato}",
+                    disabled=(not is_operativo),
+                )
             with p4:
                 new_trail_en = st.checkbox("Trailing TRAIL_0.5", value=bool(strat.get("trailing_enabled", True)), key=f"os_tren_{conto_selezionato}", disabled=(not is_operativo))
                 new_trail_h1 = st.checkbox("Aggiorna TS ogni H1 (1h)", value=(int(strat.get("trail_timeframe_hours", 1) or 1) == 1), key=f"os_trh1_{conto_selezionato}", disabled=(not is_operativo))
-                new_min_wo = st.checkbox("Blocca se minimi IG non gestibili", value=bool(strat.get("require_min_working_dist", True)), key=f"os_minwo_{conto_selezionato}", disabled=(not is_operativo))
+                new_min_wo = st.checkbox("Blocca se minimi IG non gestibili", value=bool(strat.get("require_min_working_dist", False)), key=f"os_minwo_{conto_selezionato}", disabled=(not is_operativo))
                 new_eod = st.checkbox("Chiusura EOD (no overnight)", value=bool(strat.get("respect_eod", True)), key=f"os_eod_{conto_selezionato}", disabled=(not is_operativo))
 
             st.markdown("#### 🌍 Strumenti Abilitati (Indici, Gold & FX)")
@@ -762,7 +780,8 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                 updated_markets.append(m_new)
 
             if st.button("💾 Salva Parametri e Strumenti OneShot", key=f"os_save_cfg_{conto_selezionato}", type="primary", disabled=(not is_operativo)):
-                cfg["schema_version"] = 12
+                cfg["schema_version"] = 13
+                cfg["execution_mode"] = str(new_exec_mode)
                 cfg["capital_eur"] = float(new_cap)
                 cfg["compound"] = bool(new_compound)
                 cfg["risk_per_trade_pct"] = float(new_risk)
@@ -848,7 +867,9 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                     st.html(html_5gg)
 
         with sub_rst:
-            st.caption("Azzera posizioni simulate, working orders e P/L Pfoglio di OneShot preservando lo storico delle operazioni chiuse.")
+            st.caption("Azzera posizioni locali, working orders e P/L Pfoglio di OneShot preservando lo storico delle operazioni chiuse.")
+            if eff_mode != "OMBRA_SIM" and (positions or working_orders):
+                st.warning("⚠️ Hai posizioni o ordini reali OneShot aperti su IG: azzerare il DB locale NON li chiude sul server IG (chiudili prima dalla tab Pfoglio).")
             c_r1, c_r2 = st.columns(2)
             with c_r1:
                 if st.button("🧨 Azzera Pfoglio OneShot (Preserva Storico)", key=f"os_reset_pf_{conto_selezionato}", type="primary", disabled=(not is_operativo)):

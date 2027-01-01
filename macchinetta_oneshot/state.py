@@ -12,7 +12,7 @@ try:
 except Exception:
     _TZ_ROME = datetime.timezone(datetime.timedelta(hours=1))
 
-from .config import LEGACY_EUR_TO_USD_EPICS, get_default_oneshot_config, merge_oneshot_config
+from .config import LEGACY_EUR_TO_USD_EPICS, get_default_oneshot_config, merge_oneshot_config, resolve_oneshot_execution_mode
 
 FILE_ONESHOT_STATE = "oneshot_state.json"
 FILE_ONESHOT_JOURNAL = "oneshot_journal.jsonl"
@@ -62,12 +62,12 @@ def _atomic_write_json(path: str, data: dict | list) -> bool:
             return False
 
 
-def crea_stato_iniziale_oneshot(config: dict = None) -> dict:
-    """Crea la struttura iniziale isolata di OneShot (stile Ombra)."""
+def crea_stato_iniziale_oneshot(config: dict = None, conto: str = None) -> dict:
+    """Crea la struttura iniziale di OneShot (Demo/Reale IG o Simulazione Ombra)."""
     cfg = merge_oneshot_config(config)
     cap = float(cfg.get("capital_eur", 15000.0) or 15000.0)
     return {
-        "mode": cfg.get("execution_mode", "OMBRA_SIM"),
+        "mode": resolve_oneshot_execution_mode(cfg, conto=conto),
         "config": cfg,
         "capital_eur": cap,
         "realised_pnl_eur": 0.0,
@@ -111,6 +111,7 @@ def carica_oneshot_state(conto: str = None) -> dict:
                 merged[k] = raw[k]
         merged["config"] = merge_oneshot_config(raw.get("config"))
         raw_ver = int((raw.get("config") or {}).get("schema_version", 1) or 1)
+        merged["mode"] = resolve_oneshot_execution_mode(merged["config"], conto=conto)
         if raw_ver < 7:
             new_cap = float(merged["config"].get("capital_eur", 15000.0) or 15000.0)
             merged["capital_eur"] = new_cap

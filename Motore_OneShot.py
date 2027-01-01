@@ -22,16 +22,25 @@ from macchinetta_oneshot import (
     LEGACY_EUR_TO_USD_EPICS,
     IgLightstreamerTLCP,
     OneShotEngine,
+    OneShotIgLiveBroker,
     append_oneshot_journal,
     azzera_oneshot_state,
     carica_candele_oneshot,
     carica_oneshot_state,
     market_timeframe_hours,
     merge_oneshot_config,
+    resolve_oneshot_execution_mode,
     rome_parts,
     salva_candela_oneshot,
     salva_oneshot_state,
 )
+try:
+    from Sistema.notifiche_manager import invia_notifica as _invia_notifica_ntfy
+except ImportError:
+    try:
+        from notifiche_manager import invia_notifica as _invia_notifica_ntfy
+    except ImportError:
+        _invia_notifica_ntfy = None
 from oneshot_deals_manager import get_tutti_deal_oneshot_account
 
 FILE_LIVE_TRACKER_ONESHOT = "oneshot_live_tracker.json"
@@ -109,18 +118,21 @@ def is_paused_candle_start(bar_ts_ms: int) -> bool:
 
 class OneShotRunner:
     """
-    Motore runner completamente isolato per OneShot (ORB B1 finestre orarie) in modalità OMBRA_SIM.
+    Motore runner isolato per OneShot (ORB B1 finestre orarie) su IG Demo/Reale o Simulazione Ombra.
     Usa Lightstreamer TLCP (CHART:TICK + CHART:HOUR) con fallback adattivo su batch GET /markets,
-    costruisce in locale le candele H1 degli indici a ZERO chiamate /prices e ZERO ordini reali IG.
+    costruisce in locale le candele H1 degli indici a ZERO chiamate /prices e gestisce ordini IG reali.
     """
 
-    def __init__(self, conto_dir: str | None = None, enable_network: bool = True):
+    def __init__(self, conto_dir: str | None = None, enable_network: bool = True, ig_broker=None):
         self.conto_dir = conto_dir
         self.enable_network = enable_network
 
         self.state = carica_oneshot_state(self.conto_dir)
-        self.state["mode"] = "OMBRA_SIM"
-        self.engine = OneShotEngine(self.state, self.state.get("config"))
+        self.ig_broker = ig_broker if ig_broker is not None else (
+            OneShotIgLiveBroker(conto_dir=self.conto_dir, logger_fn=self.log) if self.enable_network else None
+        )
+        self.engine = OneShotEngine(self.state, self.state.get("config"), ig_executor=self.ig_broker)
+        self.state["mode"] = self._effective_mode()
         self._ui_seq = int(self.state.get("ui_seq", 0) or 0)
 
         self._stream_queue: deque = deque(maxlen=4000)
@@ -285,6 +297,10 @@ class OneShotRunner:
         self._session_meta_cache = {key: {"ls": ls_ep, "acc": acc_id}}
         return ls_ep, acc_id
 
+    def _effective_mode(self, cfg: dict = None) -> str:
+        c = cfg if cfg is not None else (self.state.get("config") or {})
+        return resolve_oneshot_execution_mode(c, conto=self.conto_dir)
+
     def _sync_ui_changes(self) -> None:
         disk = carica_oneshot_state(self.conto_dir)
         disk_seq = int(disk.get("ui_seq", 0) or 0)
@@ -298,8 +314,8 @@ class OneShotRunner:
         )
         if is_disk_reset:
             self.state = disk
-            self.state["mode"] = "OMBRA_SIM"
-            self.engine = OneShotEngine(self.state, self.state.get("config"))
+            self.engine = OneShotEngine(self.state, self.state.get("config"), ig_executor=self.ig_broker)
+            self.state["mode"] = self._effective_mode()
             self._live_tracker = {}
             self._h1_buckets = {}
             self._tracker_dirty = True
@@ -315,8 +331,9 @@ class OneShotRunner:
         )
         self.state["ui_seq"] = disk_seq
         self._h1_buckets.clear()
-        self.engine = OneShotEngine(self.state, new_cfg)
-        self.log("🔄 Parametri / toggle OneShot ricaricati a caldo dalla Dashboard.")
+        self.engine = OneShotEngine(self.state, new_cfg, ig_executor=self.ig_broker)
+        self.state["mode"] = self._effective_mode(new_cfg)
+        self.log(f"🔄 Parametri / toggle OneShot ricaricati dalla Dashboard (Modo: {self.state['mode']}).")
 
     def _save_state_safely(self, force: bool = False) -> None:
         now_s = time.time()
@@ -327,7 +344,7 @@ class OneShotRunner:
         if disk_seq != self._ui_seq:
             self._sync_ui_changes()
             return
-        self.state["mode"] = "OMBRA_SIM"
+        self.state["mode"] = self._effective_mode()
         self.state["ui_seq"] = self._ui_seq
         self.state["runner_status"] = {
             "feed": "PAUSA" if self._stream_status.startswith("PAUSA_") else ("LS+FALLBACK" if (self._stream_client and self._stream_client.connected) else "FALLBACK_POLL"),
@@ -404,8 +421,10 @@ class OneShotRunner:
             if not isinstance(pos, dict):
                 continue
             ep = pos.get("market", {}).get("epic")
-            d_id = str(pos.get("position", {}).get("dealId", "")).strip()
-            if ep and d_id not in oneshot_deals:
+            p_obj = pos.get("position", {}) or {}
+            d_id = str(p_obj.get("dealId", "")).strip()
+            d_ref = str(p_obj.get("dealReference", "")).strip()
+            if ep and d_id not in oneshot_deals and not d_ref.startswith("OS_"):
                 ext_epics.add(ep)
 
         bid_ask = (data.get("prezzi_bid_ask") or {}) if age_s <= 60.0 else {}
@@ -520,16 +539,56 @@ class OneShotRunner:
         ccy = str(market.get("currency") or "EUR").upper()
         return fx_rates.get(ccy)
 
+    def _notify_live_event(self, ev: dict, nm: str, market_map: dict) -> None:
+        if not self.enable_network or not self.engine.is_live_ig() or _invia_notifica_ntfy is None:
+            return
+        env, _ = self._read_env_and_token()
+        topic = str(env.get("ONESHOT_NTFY_TOPIC") or env.get("NTFY_TOPIC") or "").strip()
+        if not topic:
+            return
+        conto_lbl = os.path.basename(os.path.abspath(self.conto_dir or os.getcwd()))
+        kind = ev.get("kind")
+        dec = int((market_map.get(ev.get("epic", "")) or {}).get("decimali", 2) or 2)
+        if kind == "order_placed":
+            titolo = f"🎯 OneShot OCO: {nm}"
+            msg = f"{ev.get('direction', '')} STOP @ {float(ev.get('boundary', 0)):.{dec}f} | sz {ev.get('size')} | SL {float(ev.get('stop', 0)):.{dec}f}"
+            if ev.get("target") is not None:
+                msg += f" | TP {float(ev['target']):.{dec}f}"
+            _invia_notifica_ntfy(topic, titolo, msg, tags="dart", prioritario=False, prefisso_conto=conto_lbl, chiave_dedup=f"os_wo_{ev.get('deal_id')}", cooldown_dedup_sec=30)
+        elif kind == "open":
+            titolo = f"✅ OneShot APERTO: {nm}"
+            msg = f"{ev.get('direction', '')} sz {ev.get('size')} @ {float(ev.get('entry_fill', 0)):.{dec}f} | SL {float(ev.get('stop', 0)):.{dec}f}"
+            if ev.get("target") is not None:
+                msg += f" | TP {float(ev['target']):.{dec}f}"
+            _invia_notifica_ntfy(topic, titolo, msg, tags="chart_with_upwards_trend", prioritario=True, prefisso_conto=conto_lbl, chiave_dedup=f"os_open_{ev.get('deal_id') or ev.get('position_id')}", cooldown_dedup_sec=30)
+        elif kind == "trail_update":
+            titolo = f"🛡️ OneShot TRAIL_0.5: {nm}"
+            msg = f"SL aggiornato su IG: {float(ev.get('old_stop', 0)):.{dec}f} -> {float(ev.get('new_stop', 0)):.{dec}f}"
+            _invia_notifica_ntfy(topic, titolo, msg, tags="shield", prioritario=False, prefisso_conto=conto_lbl, chiave_dedup=f"os_tr_{ev.get('epic')}_{round(float(ev.get('new_stop', 0)), dec)}", cooldown_dedup_sec=20)
+        elif kind == "close":
+            pnl = float(ev.get("pnl_eur", 0.0) or 0.0)
+            titolo = f"🏁 OneShot CHIUSO: {nm} ({ev.get('exit_reason', '-')})"
+            msg = f"{ev.get('direction', '')} sz {ev.get('size')} @ {float(ev.get('exit_fill', 0)):.{dec}f} | P/L: {pnl:+.2f} EUR"
+            _invia_notifica_ntfy(topic, titolo, msg, tags="white_check_mark" if pnl >= 0 else "octagonal_sign", prioritario=True, prefisso_conto=conto_lbl, chiave_dedup=f"os_cls_{ev.get('epic')}_{ev.get('exit_ts')}", cooldown_dedup_sec=20)
+        elif kind == "skip":
+            rs = str(ev.get("reason") or "")
+            if rs.startswith(("ig_reject_3", "ig_margin_insufficient")):
+                titolo = f"⚠️ OneShot SKIP IG: {nm}"
+                msg = f"{ev.get('direction', '')} rifiutato: {rs}"
+                _invia_notifica_ntfy(topic, titolo, msg, tags="warning", prioritario=False, prefisso_conto=conto_lbl, chiave_dedup=f"os_skip_{ev.get('epic')}_{ev.get('direction')}", cooldown_dedup_sec=60)
+
     def _record_journal(self, events: list[dict], market_map: dict) -> bool:
         mutated = False
         for ev in events:
             append_oneshot_journal(self.conto_dir, ev)
             kind = ev.get("kind")
-            if kind in ("open", "close", "order_placed", "order_cancelled", "skip", "ambiguous", "trail_update", "range"):
+            if kind in ("open", "close", "order_placed", "order_cancelled", "skip", "ambiguous", "trail_update", "trail_skip", "range"):
                 mutated = True
-            if kind in ("open", "close", "order_placed", "skip", "ambiguous", "trail_update"):
+            if kind in ("open", "close", "order_placed", "skip", "ambiguous", "trail_update", "trail_skip"):
                 nm = ev.get("name") or market_map.get(ev.get("epic", ""), {}).get("name", ev.get("epic", ""))
                 self.log(f"[{kind.upper()}] {nm} dir={ev.get('direction', '-')} motivo={ev.get('reason') or ev.get('exit_reason') or ev.get('boundary') or '-'}")
+                self._notify_live_event(ev, nm, market_map)
+        return mutated
         return mutated
 
     def _assemble_tf_bar_on_h1_close(self, epic: str, mkt: dict, bar_h1: dict) -> dict | None:
@@ -872,6 +931,13 @@ class OneShotRunner:
 
         fx_rates = self._compute_fx_to_eur_map(shared_prezzi)
         mutated = bool(day_rolled)
+        if self.engine.is_live_ig() and self.ig_broker is not None:
+            rec_mut, rec_evs = self.ig_broker.reconcile(self.engine, now_ms, fx_rates=fx_rates)
+            if self._record_journal(rec_evs, market_map):
+                mutated = True
+            if rec_mut:
+                mutated = True
+
         if self._drain_stream_events(now_ms, ext_epics, fx_rates, market_map):
             mutated = True
         fx_rates = self._compute_fx_to_eur_map(shared_prezzi)
@@ -893,6 +959,13 @@ class OneShotRunner:
 
         if self._sweep_eod(now_ms, fx_rates, market_map):
             mutated = True
+
+        if self.engine.is_live_ig() and self.ig_broker is not None and self.ig_broker._force_reconcile:
+            rec_mut2, rec_evs2 = self.ig_broker.reconcile(self.engine, now_ms, fx_rates=fx_rates)
+            if self._record_journal(rec_evs2, market_map):
+                mutated = True
+            if rec_mut2:
+                mutated = True
 
         self._save_tracker_if_due(force=mutated)
         self._save_state_safely(force=mutated)
@@ -933,7 +1006,8 @@ def main():
         sys.exit(1)
 
     runner = OneShotRunner(conto_dir=None, enable_network=True)
-    runner.log(f"🎯 Avvio Motore OneShot per conto {nome_conto} (Modalità: OMBRA_SIM · 0 ordini IG · 0 /prices)...")
+    eff_mode = runner._effective_mode()
+    runner.log(f"🎯 Avvio Motore OneShot per conto {nome_conto} (Modalità: {eff_mode} · 0 /prices)...")
 
     try:
         while True:

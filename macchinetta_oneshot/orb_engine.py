@@ -13,7 +13,7 @@ except Exception:
     except Exception:
         _TZ_ROME = datetime.timezone(datetime.timedelta(hours=1))
 
-from .config import eur_per_price_unit, market_timeframe_hours, merge_oneshot_config
+from .config import eur_per_price_unit, market_timeframe_hours, merge_oneshot_config, resolve_oneshot_execution_mode
 
 HOUR_MS = 3_600_000
 
@@ -344,15 +344,21 @@ def apply_trailing_bar(
 
 class OneShotEngine:
     """
-    Motore OneShot (ORB B1 finestre orarie) in modalità Simulazione Live stile Ombra.
-    Zero ordini reali su IG: genera range, working orders OCO virtuali, posizioni simulate,
-    trailing TRAIL_0.5, chiusura EOD e report P/L su stato isolato.
+    Motore OneShot (ORB B1 finestre orarie) per modalità LIVE IG (DEMO_IG / REALE_IG) o OMBRA_SIM.
+    Gestisce range B1, working orders STOP OCO, posizioni, trailing TRAIL_0.5, chiusura EOD e P/L.
     """
 
-    def __init__(self, state: dict, config: dict = None):
+    def __init__(self, state: dict, config: dict = None, ig_executor=None):
         self.state = state
         self.config = merge_oneshot_config(config if config is not None else state.get("config"))
         self.state["config"] = self.config
+        self.ig_executor = ig_executor
+
+    def is_live_ig(self) -> bool:
+        if self.ig_executor is None:
+            return False
+        conto_dir = getattr(self.ig_executor, "conto_dir", None)
+        return resolve_oneshot_execution_mode(self.config, conto=conto_dir) != "OMBRA_SIM"
 
     def _market_map(self, include_disabled: bool = False) -> dict:
         out = {}
@@ -366,8 +372,11 @@ class OneShotEngine:
 
     def _cancel_pending_for_epic(self, epic: str, reason: str, journal_events: list, now_ts: int) -> None:
         wo_map = self.state.get("working_orders") or {}
+        live_ig = self.is_live_ig()
         for key, order in self._pending_for_epic(epic):
             wo_map.pop(key, None)
+            if live_ig and order.get("ig_live"):
+                self.ig_executor.cancel_working_order(order.get("deal_id"), epic=epic, reason=reason)
             journal_events.append({
                 "kind": "order_cancelled",
                 "ts": now_ts,
@@ -379,6 +388,50 @@ class OneShotEngine:
                 "reason": reason,
             })
 
+    def _close_or_ig_close(
+        self,
+        market: dict,
+        pos: dict,
+        now_ts: int,
+        fallback_px: float,
+        reason: str,
+        journal_events: list,
+        fx_to_eur_override: float = None,
+    ) -> dict | None:
+        if self.is_live_ig() and pos.get("ig_live"):
+            res = self.ig_executor.close_position(market, pos, reason=reason, fx_to_eur_override=fx_to_eur_override)
+            if not res.get("closed_ok"):
+                return None
+            exit_px = float(res["exit_fill"]) if res.get("exit_fill") is not None else float(fallback_px)
+            r_eff = str(res.get("reason") or reason)
+            pnl_ovr = res.get("pnl_eur")
+            return self._close_position(
+                market, pos, now_ts, exit_px, r_eff, journal_events,
+                fx_to_eur_override=fx_to_eur_override, pnl_eur_override=pnl_ovr,
+            )
+        return self._close_position(market, pos, now_ts, fallback_px, reason, journal_events, fx_to_eur_override=fx_to_eur_override)
+
+    def _apply_trailing_with_ig(
+        self,
+        market: dict,
+        pos: dict,
+        bar: dict,
+        bid_live: float | None,
+        offer_live: float | None,
+        journal_events: list,
+    ) -> bool:
+        old_stop = float(pos["stop"])
+        updated = apply_trailing_bar(pos, bar, self.config, bid_live=bid_live, offer_live=offer_live, journal_events=journal_events)
+        if updated and self.is_live_ig() and pos.get("ig_live"):
+            sync_res = self.ig_executor.update_position_stop(market, pos, float(pos["stop"]))
+            if sync_res != "ok":
+                pos["stop"] = old_stop
+                if journal_events and journal_events[-1].get("kind") == "trail_update":
+                    journal_events[-1]["kind"] = "trail_skip"
+                    journal_events[-1]["reason"] = f"ig_sync_{sync_res}"
+                return False
+        return updated
+
     def _close_position(
         self,
         market: dict,
@@ -389,11 +442,16 @@ class OneShotEngine:
         journal_events: list,
         apply_cost_pct: bool = False,
         fx_to_eur_override: float = None,
+        pnl_eur_override: float = None,
     ) -> dict:
         dir_sgn = 1 if pos["direction"] == "LONG" else -1
         entry_fill = float(pos["entry_fill"])
         gross_pct = dir_sgn * (float(exit_fill) / entry_fill - 1.0) * 100.0
-        if apply_cost_pct:
+        if pnl_eur_override is not None:
+            cost_pct = 0.0
+            pnl_eur = round(float(pnl_eur_override), 2)
+            net_pct = round((pnl_eur / float(pos["notional_eur"])) * 100.0, 4) if float(pos.get("notional_eur", 0) or 0) > 0 else gross_pct
+        elif apply_cost_pct:
             cost_pct = float(market.get("cost_pct", 0.0) or 0.0)
             net_pct = gross_pct - cost_pct
             pnl_eur = round((float(pos["notional_eur"]) * net_pct) / 100.0, 2)
@@ -547,7 +605,8 @@ class OneShotEngine:
         stop_mult = float(strat.get("stop_range_mult", 0.5) or 0.5)
         target_mode = strat.get("target_mode", "r")
         target_r = float(strat.get("target_r", 2.0) or 2.0)
-        req_min_dist = bool(strat.get("require_min_working_dist", True))
+        req_min_dist = bool(strat.get("require_min_working_dist", False))
+        live_ig = self.is_live_ig()
 
         width = float(rng["high"]) - float(rng["low"])
         stop_distance = stop_mult * width
@@ -597,6 +656,20 @@ class OneShotEngine:
                 })
                 continue
 
+            if live_ig:
+                ok_avail, avail_reason = self.ig_executor.has_available_margin(sizing["margin_eur"])
+                if not ok_avail:
+                    journal_events.append({
+                        "kind": "skip",
+                        "ts": now_ts,
+                        "epic": epic,
+                        "name": market["name"],
+                        "direction": direction,
+                        "boundary": boundary,
+                        "reason": avail_reason,
+                    })
+                    continue
+
             ok_ig, ig_reason = validate_working_order_constraints(
                 direction=direction,
                 boundary=boundary,
@@ -621,9 +694,62 @@ class OneShotEngine:
 
             tf_h = market_timeframe_hours(market)
             wo_key = f"{epic}:{direction}"
-            wo_id = f"OSWO_{uuid.uuid4().hex[:8].upper()}"
+            deal_ref = ""
+            if live_ig:
+                wo_res = self.ig_executor.place_working_order(
+                    market=market,
+                    direction=direction,
+                    boundary=boundary,
+                    size=sizing["size"],
+                    stop_price=stop_price,
+                    target_price=target_price,
+                )
+                if not wo_res.get("ok"):
+                    journal_events.append({
+                        "kind": "skip",
+                        "ts": now_ts,
+                        "epic": epic,
+                        "name": market["name"],
+                        "direction": direction,
+                        "boundary": boundary,
+                        "reason": wo_res.get("reason") or "ig_wo_rejected",
+                    })
+                    continue
+                if wo_res.get("immediate_position"):
+                    imm = wo_res["immediate_position"]["position"]
+                    imm_id = str(imm.get("dealId") or "").strip()
+                    if self._pending_for_epic(epic):
+                        self._cancel_pending_for_epic(epic, "oco_opposite_filled", journal_events, now_ts)
+                    self._open_position(
+                        market=market,
+                        direction=direction,
+                        size=float(imm.get("size") or sizing["size"]),
+                        entry_ts=now_ts,
+                        entry_fill=float(imm.get("level") or boundary),
+                        stop_price=float(imm["stopLevel"]) if imm.get("stopLevel") is not None else stop_price,
+                        target_price=float(imm["limitLevel"]) if imm.get("limitLevel") is not None else target_price,
+                        range_pct=rng["range_pct"],
+                        notional_eur=sizing["notional_eur"],
+                        risk_eur=sizing["risk_eur"],
+                        journal_events=journal_events,
+                        extra={"deal_id": imm_id, "deal_reference": wo_res.get("deal_reference", ""), "ig_live": True},
+                        margin_eur=sizing["margin_eur"],
+                    )
+                    pos_created = (self.state.get("positions") or {}).get(epic)
+                    if pos_created:
+                        pos_created["deal_id"] = imm_id
+                        pos_created["ig_live"] = True
+                    rng["status"] = "done"
+                    return 1
+                wo_id = str(wo_res["deal_id"])
+                deal_ref = str(wo_res.get("deal_reference") or "")
+            else:
+                wo_id = f"OSWO_{uuid.uuid4().hex[:8].upper()}"
+
             order_obj = {
                 "deal_id": wo_id,
+                **({"deal_reference": deal_ref} if deal_ref else {}),
+                "ig_live": bool(live_ig),
                 "epic": epic,
                 "name": market["name"],
                 "day_key": rng["day_key"],
@@ -657,6 +783,7 @@ class OneShotEngine:
                 **({"target": target_price} if target_price is not None else {}),
                 "size": sizing["size"],
                 "deal_id": wo_id,
+                "ig_live": bool(live_ig),
             })
 
         if placed == 0:
@@ -729,7 +856,7 @@ class OneShotEngine:
                 if pos["direction"] == "LONG"
                 else (offer_live if offer_live else float(bar_h1["close"]))
             )
-            self._close_position(market, pos, now_ts, exit_px, "time", journal_events, fx_to_eur_override=fx_to_eur_override)
+            self._close_or_ig_close(market, pos, now_ts, exit_px, "time", journal_events, fx_to_eur_override=fx_to_eur_override)
             return journal_events
 
         h1_bar = {
@@ -741,7 +868,7 @@ class OneShotEngine:
             "low": float(bar_h1["low"]),
             "close": float(bar_h1["close"]),
         }
-        apply_trailing_bar(pos, h1_bar, self.config, bid_live=bid_live, offer_live=offer_live, journal_events=journal_events)
+        self._apply_trailing_with_ig(market, pos, h1_bar, bid_live=bid_live, offer_live=offer_live, journal_events=journal_events)
         return journal_events
 
     def on_hour_bar_closed(
@@ -784,12 +911,12 @@ class OneShotEngine:
                     if pos["direction"] == "LONG"
                     else (offer_live if offer_live else float(bar["close"]))
                 )
-                self._close_position(market, pos, now_ts, exit_px, "time", journal_events, fx_to_eur_override=fx_to_eur_override)
+                self._close_or_ig_close(market, pos, now_ts, exit_px, "time", journal_events, fx_to_eur_override=fx_to_eur_override)
             else:
                 trail_tf = int((self.config.get("strategy") or {}).get("trail_timeframe_hours", 1) or 1)
                 if trail_tf != 1 or int(bar.get("tf_hours") or 1) <= 1:
-                    apply_trailing_bar(
-                        pos, bar, self.config, bid_live=bid_live, offer_live=offer_live, journal_events=journal_events
+                    self._apply_trailing_with_ig(
+                        market, pos, bar, bid_live=bid_live, offer_live=offer_live, journal_events=journal_events
                     )
             return journal_events
 
@@ -911,7 +1038,16 @@ class OneShotEngine:
             pos_day, _ = rome_parts(pos["entry_ts"])
             if respect_eod and (hour_rome >= eod_h or pos_day != day_key):
                 exit_px = float(bid) if pos["direction"] == "LONG" else float(offer)
-                self._close_position(market, pos, now_ts, exit_px, "time", journal_events, fx_to_eur_override=fx_to_eur_override)
+                self._close_or_ig_close(market, pos, now_ts, exit_px, "time", journal_events, fx_to_eur_override=fx_to_eur_override)
+                return journal_events
+
+            if self.is_live_ig() and pos.get("ig_live"):
+                if pos["direction"] == "LONG":
+                    if float(bid) <= float(pos["stop"]) or (pos.get("target") is not None and float(bid) >= float(pos["target"])):
+                        self.ig_executor.request_immediate_reconcile()
+                else:
+                    if float(offer) >= float(pos["stop"]) or (pos.get("target") is not None and float(offer) <= float(pos["target"])):
+                        self.ig_executor.request_immediate_reconcile()
                 return journal_events
 
             if pos["direction"] == "LONG":
@@ -950,7 +1086,21 @@ class OneShotEngine:
                 journal_events.append({"kind": "range_expired", "ts": now_ts, "epic": epic, "name": market["name"], "day_key": day_key})
                 return journal_events
 
-        # Ricontrolla trigger su BUY STOP (offer >= H) o SELL STOP (bid <= L)
+        # In modalità LIVE_IG gli ordini STOP sono già su IG: non simulare fill locali ma forza riconciliazione immediata al touch
+        if self.is_live_ig() and any(o.get("ig_live") for _, o in pending):
+            for _, order in pending:
+                ord_span_ms = int(order.get("tf_hours") or tf_h) * HOUR_MS
+                active_from = int(order.get("active_from") or (int(order["range_bar_ts"]) + ord_span_ms))
+                if now_ts < active_from:
+                    continue
+                if (order["direction"] == "LONG" and float(offer) >= float(order["boundary"])) or (
+                    order["direction"] == "SHORT" and float(bid) <= float(order["boundary"])
+                ):
+                    self.ig_executor.request_immediate_reconcile()
+                    break
+            return journal_events
+
+        # Ricontrolla trigger su BUY STOP (offer >= H) o SELL STOP (bid <= L) in OMBRA_SIM
         triggered: list[tuple[str, dict, float]] = []
         for wo_key, order in pending:
             ord_span_ms = int(order.get("tf_hours") or tf_h) * HOUR_MS

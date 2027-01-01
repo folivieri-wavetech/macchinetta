@@ -786,18 +786,78 @@ def scrivi_console_log(messaggio, conto):
     except Exception:
         pass
 
+def _get_oneshot_pfoglio_context(conto):
+    """Restituisce mappa EPIC/prezzi/deal/ordini OneShot per riconoscimento in Pfoglio e Chiusure."""
+    os_cfg_map = {}
+    os_quotes = {}
+    os_deals = set()
+    os_orders = set()
+    try:
+        from oneshot_deals_manager import get_tutti_deal_oneshot_account, get_tutti_ordini_oneshot_account
+        os_deals = get_tutti_deal_oneshot_account(conto)
+        os_orders = get_tutti_ordini_oneshot_account(conto)
+    except Exception:
+        pass
+    try:
+        from macchinetta_oneshot import carica_oneshot_state, get_default_oneshot_config
+        os_st = carica_oneshot_state(conto)
+        os_cfg = os_st.get("config") or get_default_oneshot_config()
+        quotes_raw = os_st.get("quotes") or {}
+        for m in os_cfg.get("markets", []):
+            if not isinstance(m, dict) or not m.get("epic"):
+                continue
+            ep = str(m["epic"]).strip()
+            disp_name = m.get("name", ep)
+            if ep == "CS.D.CFEGOLD.CEB.IP":
+                disp_name = "Spot Gold (1 USD)"
+            elif ep == "IX.D.SPTRD.IEB.IP":
+                disp_name = "US 500 Cash (1 USD)"
+            dec_m = int(m.get("decimali", 2) or 2)
+            os_cfg_map[ep] = {
+                "name": disp_name,
+                "epic": ep,
+                "decimali": dec_m,
+                "moltiplicatore": float(m.get("pip_value", 1.0) or 1.0),
+                "valore_punto": float(m.get("contract_size", 1.0) or 1.0),
+                "valuta": str(m.get("currency", "EUR") or "EUR"),
+                "timeframe_hours": int(m.get("timeframe_hours", 1) or 1),
+            }
+            q_ep = quotes_raw.get(ep) or {}
+            if q_ep.get("bid") and (q_ep.get("ask") or q_ep.get("offer")):
+                ask_v = q_ep.get("ask") if q_ep.get("ask") is not None else q_ep.get("offer")
+                os_quotes[disp_name] = round((float(q_ep["bid"]) + float(ask_v)) / 2.0, dec_m)
+    except Exception:
+        pass
+    return os_cfg_map, os_quotes, os_deals, os_orders
+
+
 def calcola_ruolo_posizione(nome_strum, dir_pos, sz_pos, param_memoria, pos_dict, *args, pos_data=None, **kwargs):
     if pos_data is None: pos_data = []
     deal_id = pos_dict.get("dealId") or pos_dict.get("deal_id")
+    deal_ref = str(pos_dict.get("dealReference") or "").strip()
 
     tipo_strategia = param_memoria.get("tipo_strategia", "RANGE")
-    if tipo_strategia != "TREND" and deal_id:
+    if tipo_strategia != "ONESHOT" and (deal_ref.startswith("OS_") or kwargs.get("is_oneshot")):
+        tipo_strategia = "ONESHOT"
+    if tipo_strategia not in ("TREND", "ONESHOT") and deal_id:
+        try:
+            from oneshot_deals_manager import is_deal_oneshot
+            if is_deal_oneshot(kwargs.get("conto"), deal_id):
+                tipo_strategia = "ONESHOT"
+        except Exception:
+            pass
+    if tipo_strategia not in ("TREND", "ONESHOT") and deal_id:
         try:
             from trend_deals_manager import get_tutti_deal_trend_account
-            if str(deal_id).strip() in get_tutti_deal_trend_account(None):
+            if str(deal_id).strip() in get_tutti_deal_trend_account(kwargs.get("conto")):
                 tipo_strategia = "TREND"
         except Exception:
             pass
+
+    if tipo_strategia == "ONESHOT":
+        dir_str = "LONG" if dir_pos in ("BUY", "LONG") else "SHORT"
+        tf_h = int(param_memoria.get("timeframe_hours", 2) or 2)
+        return f"<span style='color: #38bdf8; font-weight: bold;'>🎯 OneShot ({dir_str}) <span style='color: #FFD700;'>[H{tf_h}]</span></span>"
     
     if tipo_strategia == "TREND":
         tf_val = param_memoria.get("timeframe", "HOUR")
@@ -940,76 +1000,117 @@ def chiudi_singola_posizione_ig(conto, deal_id, nome_strumento, direction_open, 
         px_str = f" @ {close_lvl:.{dec}f}" if close_lvl > 0 else ""
         ruolo_clean = re.sub(r"<[^>]+>", "", ruolo_label).strip() if ruolo_label else "Manuale"
 
-        # 1. Riconciliazione Memoria Locale (Trend, Range)
-        memoria_t = carica_memoria_trend(conto)
-        memoria = carica_memoria(conto)
-        
-        is_deal_t = False
+        # 1. Riconciliazione Memoria Locale (OneShot, Trend, Range)
+        is_deal_os = False
         try:
-            from trend_deals_manager import is_deal_trend
-            is_deal_t = is_deal_trend(conto, deal_id)
+            from oneshot_deals_manager import is_deal_oneshot, rimuovi_deal_oneshot
+            if is_deal_oneshot(conto, deal_id):
+                is_deal_os = True
         except Exception:
             pass
-        if not is_deal_t and nome_strumento in memoria_t:
-            pos_c_chk = memoria_t[nome_strumento].get("posizioni_core", [])
-            pos_i_chk = memoria_t[nome_strumento].get("posizioni_incr", [])
-            if any(str(p.get("ticket")) == str(deal_id) for p in (pos_c_chk + pos_i_chk)):
-                is_deal_t = True
 
-        if is_deal_t and nome_strumento in memoria_t:
-            dati_inst = memoria_t[nome_strumento]
-            storico = dati_inst.get("storico_wip_trend", [])
-            pos_core = dati_inst.get("posizioni_core", [])
-            pos_incr = dati_inst.get("posizioni_incr", [])
+        if is_deal_os:
+            try:
+                from macchinetta_oneshot import OneShotEngine, carica_oneshot_state, salva_oneshot_state
+                st_os = carica_oneshot_state(conto)
+                eng_os = OneShotEngine(st_os)
+                pos_os_map = st_os.get("positions") or {}
+                matched_ep = next(
+                    (ep_k for ep_k, pv in pos_os_map.items() if str((pv or {}).get("deal_id") or (pv or {}).get("position_id") or "").strip() == str(deal_id).strip()),
+                    None,
+                )
+                if matched_ep:
+                    pos_os = pos_os_map[matched_ep]
+                    mkt_os = eng_os._market_map(include_disabled=True).get(matched_ep)
+                    if mkt_os:
+                        evs_os = []
+                        exit_px_os = close_lvl if close_lvl > 0 else float(pos_os.get("entry_fill", 0.0) or 0.0)
+                        eng_os._close_position(
+                            mkt_os,
+                            pos_os,
+                            int(time.time() * 1000),
+                            exit_px_os,
+                            "manual",
+                            evs_os,
+                            pnl_eur_override=(profit if c_prof is not None else None),
+                        )
+                        if c_prof is None and st_os.get("closed"):
+                            profit = float(st_os["closed"][-1].get("pnl_eur", 0.0) or 0.0)
+                            sign_p = "+" if profit >= 0 else ""
+                        salva_oneshot_state(conto, st_os, bump_ui_seq=True)
+                rimuovi_deal_oneshot(conto, matched_ep, deal_id, f"chiusura_manuale {nome_strumento}")
+            except Exception:
+                pass
+        else:
+            memoria_t = carica_memoria_trend(conto)
+            memoria = carica_memoria(conto)
+            
+            is_deal_t = False
+            try:
+                from trend_deals_manager import is_deal_trend
+                is_deal_t = is_deal_trend(conto, deal_id)
+            except Exception:
+                pass
+            if not is_deal_t and nome_strumento in memoria_t:
+                pos_c_chk = memoria_t[nome_strumento].get("posizioni_core", [])
+                pos_i_chk = memoria_t[nome_strumento].get("posizioni_incr", [])
+                if any(str(p.get("ticket")) == str(deal_id) for p in (pos_c_chk + pos_i_chk)):
+                    is_deal_t = True
 
-            is_incr = any(str(p.get("ticket")) == str(deal_id) for p in pos_incr)
-            is_core = any(str(p.get("ticket")) == str(deal_id) for p in pos_core)
+            if is_deal_t and nome_strumento in memoria_t:
+                dati_inst = memoria_t[nome_strumento]
+                storico = dati_inst.get("storico_wip_trend", [])
+                pos_core = dati_inst.get("posizioni_core", [])
+                pos_incr = dati_inst.get("posizioni_incr", [])
 
-            if is_incr:
-                dati_inst["posizioni_incr"] = [p for p in pos_incr if str(p.get("ticket")) != str(deal_id)]
-                msg_wip = f"[{ora_str}] 🛑 STOP MANUALE {ruolo_clean} ({sz_str}c){px_str} [PnL: {sign_p}{profit:.0f} €]"
-                storico.append(msg_wip)
-                dati_inst["storico_wip_trend"] = storico[-30:]
-            elif is_core:
-                dati_inst["posizioni_core"] = []
-                dati_inst["trailing_sl_core"] = None
-                if not dati_inst.get("posizioni_incr"):
-                    dati_inst["stato"] = "FLAT"
-                    dati_inst["attivo"] = False
-                    dati_inst["direzione"] = ""
-                    msg_wip = f"[{ora_str}] 🛑 STOP MANUALE {ruolo_clean} ({sz_str}c){px_str} [PnL: {sign_p}{profit:.0f} €] ➡️ FLAT"
-                else:
+                is_incr = any(str(p.get("ticket")) == str(deal_id) for p in pos_incr)
+                is_core = any(str(p.get("ticket")) == str(deal_id) for p in pos_core)
+
+                if is_incr:
+                    dati_inst["posizioni_incr"] = [p for p in pos_incr if str(p.get("ticket")) != str(deal_id)]
                     msg_wip = f"[{ora_str}] 🛑 STOP MANUALE {ruolo_clean} ({sz_str}c){px_str} [PnL: {sign_p}{profit:.0f} €]"
-                storico.append(msg_wip)
-                dati_inst["storico_wip_trend"] = storico[-30:]
-            else:
-                core_sz = float(dati_inst.get("size", 1))
-                if abs(sz_num - core_sz) < 0.001 and pos_core:
+                    storico.append(msg_wip)
+                    dati_inst["storico_wip_trend"] = storico[-30:]
+                elif is_core:
                     dati_inst["posizioni_core"] = []
+                    dati_inst["trailing_sl_core"] = None
                     if not dati_inst.get("posizioni_incr"):
                         dati_inst["stato"] = "FLAT"
                         dati_inst["attivo"] = False
                         dati_inst["direzione"] = ""
-                        msg_wip = f"[{ora_str}] 🛑 STOP MANUALE Core ({sz_str}c){px_str} [PnL: {sign_p}{profit:.0f} €] ➡️ FLAT"
+                        msg_wip = f"[{ora_str}] 🛑 STOP MANUALE {ruolo_clean} ({sz_str}c){px_str} [PnL: {sign_p}{profit:.0f} €] ➡️ FLAT"
                     else:
-                        msg_wip = f"[{ora_str}] 🛑 STOP MANUALE Core ({sz_str}c){px_str} [PnL: {sign_p}{profit:.0f} €]"
+                        msg_wip = f"[{ora_str}] 🛑 STOP MANUALE {ruolo_clean} ({sz_str}c){px_str} [PnL: {sign_p}{profit:.0f} €]"
+                    storico.append(msg_wip)
+                    dati_inst["storico_wip_trend"] = storico[-30:]
                 else:
-                    if pos_incr:
-                        dati_inst["posizioni_incr"] = pos_incr[1:]
-                    msg_wip = f"[{ora_str}] 🛑 STOP MANUALE {ruolo_clean} ({sz_str}c){px_str} [PnL: {sign_p}{profit:.0f} €]"
+                    core_sz = float(dati_inst.get("size", 1))
+                    if abs(sz_num - core_sz) < 0.001 and pos_core:
+                        dati_inst["posizioni_core"] = []
+                        if not dati_inst.get("posizioni_incr"):
+                            dati_inst["stato"] = "FLAT"
+                            dati_inst["attivo"] = False
+                            dati_inst["direzione"] = ""
+                            msg_wip = f"[{ora_str}] 🛑 STOP MANUALE Core ({sz_str}c){px_str} [PnL: {sign_p}{profit:.0f} €] ➡️ FLAT"
+                        else:
+                            msg_wip = f"[{ora_str}] 🛑 STOP MANUALE Core ({sz_str}c){px_str} [PnL: {sign_p}{profit:.0f} €]"
+                    else:
+                        if pos_incr:
+                            dati_inst["posizioni_incr"] = pos_incr[1:]
+                        msg_wip = f"[{ora_str}] 🛑 STOP MANUALE {ruolo_clean} ({sz_str}c){px_str} [PnL: {sign_p}{profit:.0f} €]"
+                    storico.append(msg_wip)
+                    dati_inst["storico_wip_trend"] = storico[-30:]
+                salva_memoria_trend(conto, memoria_t)
+            elif nome_strumento in memoria:
+                dati_inst = memoria[nome_strumento]
+                storico = dati_inst.get("storico_wip", [])
+                msg_wip = f"[{ora_str}] 🛑 STOP MANUALE {ruolo_clean} ({sz_str}c){px_str} [Parziale: {sign_p}{profit:.0f} €]"
                 storico.append(msg_wip)
-                dati_inst["storico_wip_trend"] = storico[-30:]
-            salva_memoria_trend(conto, memoria_t)
-        elif nome_strumento in memoria:
-            dati_inst = memoria[nome_strumento]
-            storico = dati_inst.get("storico_wip", [])
-            msg_wip = f"[{ora_str}] 🛑 STOP MANUALE {ruolo_clean} ({sz_str}c){px_str} [Parziale: {sign_p}{profit:.0f} €]"
-            storico.append(msg_wip)
-            dati_inst["storico_wip"] = storico[-30:]
-            if "SAT" in ruolo_clean.upper() or "OVER" in ruolo_clean.upper():
-                dati_inst["sat_attivo"] = False
-                dati_inst.pop("sat_deal_id", None)
-            salva_memoria(conto, memoria)
+                dati_inst["storico_wip"] = storico[-30:]
+                if "SAT" in ruolo_clean.upper() or "OVER" in ruolo_clean.upper():
+                    dati_inst["sat_attivo"] = False
+                    dati_inst.pop("sat_deal_id", None)
+                salva_memoria(conto, memoria)
 
 
         # 3. Scrittura su storico_operazioni.csv
@@ -3062,8 +3163,8 @@ else:
 
     if is_regista:
         if mostra_goldfinger:
-            tabs = st.tabs(["💼 Pfoglio", "📡 Radar", "🏆 GoldTrading", "📈 Trend", "🛡️ Range", "🎯 OneShot", "📋 Pos. Week", "🛑 Recovery", "📊 Stat", "📄 Report", "💻 Log", "🔐 Regia"])
-            tab_portafoglio, tab_radar, tab_goldfinger, tab_trend, tab_operativa, tab_oneshot, tab_posizioni, tab_restore, tab_statistiche, tab_report, tab_console, tab_autorizzazioni = tabs
+            tabs = st.tabs(["💼 Pfoglio", "📡 Radar", "🏆 GoldTrading", "📈 Trend", "🛡️ Range", "📋 Pos. Week", "🛑 Recovery", "📊 Stat", "📄 Report", "💻 Log", "🔐 Regia"])
+            tab_portafoglio, tab_radar, tab_goldfinger, tab_trend, tab_operativa, tab_posizioni, tab_restore, tab_statistiche, tab_report, tab_console, tab_autorizzazioni = tabs
         elif mostra_ombra:
             tabs = st.tabs(["💼 Pfoglio", "📡 Radar", "📈 Trend", "🛡️ Range", "🎯 OneShot", "👤 Ombra", "📋 Pos. Week", "🛑 Recovery", "📊 Stat", "📄 Report", "💻 Log", "🔐 Regia"])
             tab_portafoglio, tab_radar, tab_trend, tab_operativa, tab_oneshot, tab_ombra, tab_posizioni, tab_restore, tab_statistiche, tab_report, tab_console, tab_autorizzazioni = tabs
@@ -3072,8 +3173,8 @@ else:
             tab_portafoglio, tab_radar, tab_trend, tab_operativa, tab_oneshot, tab_posizioni, tab_restore, tab_statistiche, tab_report, tab_console, tab_autorizzazioni = tabs
     else:
         if mostra_goldfinger:
-            tabs = st.tabs(["💼 Pfoglio", "📡 Radar", "🏆 GoldTrading", "📈 Trend", "🛡️ Range", "🎯 OneShot", "📄 Report"])
-            tab_portafoglio, tab_radar, tab_goldfinger, tab_trend, tab_operativa, tab_oneshot, tab_report = tabs
+            tabs = st.tabs(["💼 Pfoglio", "📡 Radar", "🏆 GoldTrading", "📈 Trend", "🛡️ Range", "📄 Report"])
+            tab_portafoglio, tab_radar, tab_goldfinger, tab_trend, tab_operativa, tab_report = tabs
         elif mostra_ombra:
             tabs = st.tabs(["💼 Pfoglio", "📡 Radar", "📈 Trend", "🛡️ Range", "🎯 OneShot", "👤 Ombra", "📄 Report"])
             tab_portafoglio, tab_radar, tab_trend, tab_operativa, tab_oneshot, tab_ombra, tab_report = tabs
@@ -3166,16 +3267,25 @@ else:
             st.session_state.live_pos_data = pos_data
             st.session_state.live_ord_data = ord_data
 
-            epic_to_name = {v['epic']: k for k, v in CONFIG_STRUMENTI.items()}
+            os_cfg_map, os_quotes, os_deals_acc, os_orders_acc = _get_oneshot_pfoglio_context(conto_selezionato)
+            prezzi_live = {**prezzi_live, **os_quotes}
+            epic_to_name = {**{v['epic']: k for k, v in CONFIG_STRUMENTI.items()}, **{ep: m["name"] for ep, m in os_cfg_map.items()}}
+            cfg_strumenti_pf = {**{m["name"]: m for m in os_cfg_map.values()}, **CONFIG_STRUMENTI}
             memoria_attuale = carica_memoria(conto_selezionato)
             memoria_trend_attuale = carica_memoria_trend(conto_selezionato)
 
             
             # --- HELPER: Riconoscimento Ruolo Chirurgico ---
             def get_role_pos(nome_strum, dir_pos, sz_pos, param_memoria, pos_dict):
-                return calcola_ruolo_posizione(nome_strum, dir_pos, sz_pos, param_memoria, pos_dict, {}, {}, pos_data)
+                return calcola_ruolo_posizione(nome_strum, dir_pos, sz_pos, param_memoria, pos_dict, {}, {}, pos_data, conto=conto_selezionato)
 
             def get_role_ord(nome_strum, dir_pos, sz_pos, param_memoria, ord_dict):
+                ord_id = str(ord_dict.get("dealId") or "").strip()
+                ord_ref = str(ord_dict.get("dealReference") or "").strip()
+                dir_label = "LONG" if dir_pos == "BUY" else "SHORT"
+                if ord_id in os_orders_acc or ord_ref.startswith("OS_") or str(ord_dict.get("epic", "")).strip() in ("IX.D.DAX.IFMM.IP", "CS.D.CFEGOLD.CEB.IP", "IX.D.SPTRD.IEB.IP"):
+                    return f"<span style='color: #38bdf8; font-weight: bold;'>🎯 OneShot OCO ({dir_label})</span>"
+
                 is_gold = (
                     nome_strum in ("Spot Gold", "ORO")
                     or "GOLD" in str(nome_strum).upper()
@@ -3192,8 +3302,6 @@ else:
                 stato_sys = param_memoria.get("stato", "")
                 s_m = max(1.0, s_c / 2)
                 s_q = max(0.1, s_c / 4)
-                
-                dir_label = "LONG" if dir_pos == "BUY" else "SHORT"
                 
                 if abs(sz_pos - s_c) < 0.001: 
                     return f"Core ({dir_label})"
@@ -3270,8 +3378,10 @@ else:
                 nome = epic_to_name.get(epic, epic)
                 dir = p['position']['direction']
                 d_id = str(p['position'].get('dealId', '')).strip()
-                is_p_trend = (d_id in t_deals_acc)
-                strat = "TREND" if is_p_trend else "RANGE"
+                d_ref = str(p['position'].get('dealReference', '')).strip()
+                is_p_oneshot = (d_id in os_deals_acc) or d_ref.startswith("OS_")
+                is_p_trend = (not is_p_oneshot) and (d_id in t_deals_acc)
+                strat = "ONESHOT" if is_p_oneshot else ("TREND" if is_p_trend else "RANGE")
                 key = (nome, dir, strat)
                 if key not in gruppi_pos:
                     gruppi_pos[key] = []
@@ -3297,13 +3407,15 @@ else:
             items_pos = sorted(gruppi_pos.items(), key=lambda item: (item[0][0], -abs(get_group_total_size(item[1]))))
             
             for i, ((nome, dir, strat), posizioni) in enumerate(items_pos):
-                c = CONFIG_STRUMENTI.get(nome, {})
+                ep_grp = posizioni[0].get('market', {}).get('epic', '') if posizioni else ''
+                c = os_cfg_map.get(ep_grp) if (strat == "ONESHOT" and ep_grp in os_cfg_map) else cfg_strumenti_pf.get(nome, {})
                 dec = c.get("decimali", 2)
                 mult = c.get("moltiplicatore", 1)
                 valore_punto = c.get("valore_punto", 1)
                 valuta = c.get("valuta", "USD")
                 
                 is_trend = (strat == "TREND")
+                is_oneshot = (strat == "ONESHOT")
                 mem_corrente = memoria_trend_attuale if is_trend else memoria_attuale
 
                 tot_size = 0.0
@@ -3342,8 +3454,12 @@ else:
                     if prezzo_attuale:
                         pts = (prezzo_attuale - lvl)/mult if dir == 'BUY' else (lvl - prezzo_attuale)/mult
                         tot_pnl_eur += (pts * sz * valore_punto * rate)
-                        
-                    ruoli_master.add(get_role_pos(nome, dir, sz, mem_corrente.get(nome, {}), p['position']))
+
+                    if is_oneshot:
+                        meta_os_p = {"tipo_strategia": "ONESHOT", "timeframe_hours": c.get("timeframe_hours", 2)}
+                        ruoli_master.add(get_role_pos(nome, dir, sz, meta_os_p, p['position']))
+                    else:
+                        ruoli_master.add(get_role_pos(nome, dir, sz, mem_corrente.get(nome, {}), p['position']))
                 
                 totale_pnl_portafoglio += tot_pnl_eur
                 avg_entry = sum_level_size / tot_size
@@ -3450,9 +3566,9 @@ else:
                 if not is_first_of_instrument and not is_trend:
                     prezzo_str = ""
 
-                trend_color = "#FF8C00" if is_trend else None
-                color_style = f"color: {trend_color};" if is_trend else ""
-                u_style = f"border-bottom: 1px solid {trend_color}; text-decoration: none;" if is_trend else ""
+                trend_color = "#FF8C00" if is_trend else ("#38bdf8" if is_oneshot else None)
+                color_style = f"color: {trend_color};" if trend_color else ""
+                u_style = f"border-bottom: 1px solid {trend_color}; text-decoration: none;" if trend_color else ""
 
                 stima_kj_master_html = ""
                 if is_trend and mult > 0:
@@ -3488,7 +3604,7 @@ else:
                             if is_ar_pos
                             else "<span style='font-size: 0.72rem; font-weight: 600; color: #9CA3AF; margin-top: 3px; white-space: nowrap;'>Manuale</span>"
                         )
-                    td_mercato = f"<td rowspan='{r_span}' class='col-mercato' style='vertical-align: middle; border-right: 1px solid rgba(255,255,255,0.05);'><div style='display: flex; align-items: center;'><span class='ig-dot'></span>{formatta_mercato_con_bandiere(nome, color=trend_color, sub_label_html=sub_lbl_pos)}</div></td>"
+                    td_mercato = f"<td rowspan='{r_span}' class='col-mercato' style='vertical-align: middle; border-right: 1px solid rgba(255,255,255,0.05);'><div style='display: flex; align-items: center;'><span class='ig-dot'></span>{formatta_mercato_con_bandiere(nome, color=(trend_color or '#FFD700'), sub_label_html=sub_lbl_pos)}</div></td>"
                 else:
                     td_mercato = ""
 
@@ -3757,11 +3873,14 @@ else:
             for i, o in enumerate(ord_data_sorted):
                 epic = o['marketData']['epic']
                 nome = epic_to_name.get(epic, epic)
-                c = CONFIG_STRUMENTI.get(nome, {})
+                wo = o['workingOrderData']
+                ord_id = str(wo.get('dealId') or '').strip()
+                ord_ref = str(wo.get('dealReference') or '').strip()
+                is_ord_os = (ord_id in os_orders_acc or ord_ref.startswith('OS_') or str(epic).strip() in ('IX.D.DAX.IFMM.IP', 'CS.D.CFEGOLD.CEB.IP', 'IX.D.SPTRD.IEB.IP'))
+                c = os_cfg_map.get(epic) if (is_ord_os and epic in os_cfg_map) else cfg_strumenti_pf.get(nome, {})
                 dec = c.get("decimali", 2)
                 mult = c.get("moltiplicatore", 1)
                 
-                wo = o['workingOrderData']
                 dir = wo['direction']
                 sz = float(wo.get('orderSize', wo.get('size', 0)))
                 lvl = float(wo['orderLevel'])
@@ -3772,11 +3891,13 @@ else:
                 
                 s_str = ""
                 if wo.get('stopDistance'): s_str = f"{int(float(wo['stopDistance']))}"
+                elif wo.get('stopLevel'): s_str = formatta_numero(wo['stopLevel'], dec)
                 
                 l_str = ""
                 if wo.get('limitDistance'): l_str = f"{int(float(wo['limitDistance']))}"
+                elif wo.get('limitLevel'): l_str = formatta_numero(wo['limitLevel'], dec)
                 
-                ruolo_ord = get_role_ord(nome, dir, sz, memoria_attuale.get(nome, {}), wo)
+                ruolo_ord = get_role_ord(nome, dir, sz, memoria_attuale.get(nome, {}), {**wo, "epic": epic})
                 
                 is_last_of_instrument = True
                 if i < len(ord_data_sorted) - 1:
@@ -6193,7 +6314,10 @@ else:
                     t_deals_rec = get_tutti_deal_trend_account(conto_selezionato)
                 except Exception:
                     t_deals_rec = set()
-                epic_to_name = {v['epic']: k for k, v in CONFIG_STRUMENTI.items()}
+                os_cfg_map, os_quotes, os_deals_rec, _ = _get_oneshot_pfoglio_context(conto_selezionato)
+                prezzi_live = {**prezzi_live, **os_quotes}
+                epic_to_name = {**{v['epic']: k for k, v in CONFIG_STRUMENTI.items()}, **{ep: m["name"] for ep, m in os_cfg_map.items()}}
+                cfg_strumenti_pos = {**{m["name"]: m for m in os_cfg_map.values()}, **CONFIG_STRUMENTI}
 
                 c_top1, c_top2 = st.columns([4, 1], vertical_alignment="center")
                 with c_top1:
@@ -6202,8 +6326,12 @@ else:
                         for p in pos_data:
                             mkt = p.get('market', {})
                             pos = p.get('position', {})
-                            n = epic_to_name.get(mkt.get('epic'), mkt.get('instrumentName', ''))
-                            cf = CONFIG_STRUMENTI.get(n, {})
+                            ep_p = mkt.get('epic', '')
+                            d_id_p = str(pos.get('dealId', '')).strip()
+                            d_ref_p = str(pos.get('dealReference', '')).strip()
+                            is_os_p = (d_id_p in os_deals_rec) or d_ref_p.startswith("OS_")
+                            n = epic_to_name.get(ep_p, mkt.get('instrumentName', ''))
+                            cf = os_cfg_map.get(ep_p) if (is_os_p and ep_p in os_cfg_map) else cfg_strumenti_pos.get(n, {})
                             vp = cf.get("valore_punto", 1)
                             ml = cf.get("moltiplicatore", 1)
                             val = cf.get("valuta", "USD")
@@ -6250,10 +6378,12 @@ else:
                     mkt = p.get('market', {})
                     pos = p.get('position', {})
                     deal_id = pos.get('dealId')
+                    deal_ref = str(pos.get('dealReference', '')).strip()
                     epic = mkt.get('epic', '')
                     nome = epic_to_name.get(epic, mkt.get('instrumentName', epic))
+                    is_deal_os_rec = (str(deal_id).strip() in os_deals_rec) or deal_ref.startswith("OS_")
                     
-                    cfg = CONFIG_STRUMENTI.get(nome, {})
+                    cfg = os_cfg_map.get(epic) if (is_deal_os_rec and epic in os_cfg_map) else cfg_strumenti_pos.get(nome, {})
                     dec = cfg.get("decimali", 2)
                     mult = cfg.get("moltiplicatore", 1)
                     valore_punto = cfg.get("valore_punto", 1)
@@ -6274,9 +6404,14 @@ else:
                     else:
                         pnl_eur = 0.0
                         
-                    is_deal_t_rec = str(deal_id).strip() in t_deals_rec
-                    param_inst = memoria_trend_attuale.get(nome, {}) if is_deal_t_rec else memoria_attuale.get(nome, {})
-                    role_html = calcola_ruolo_posizione(nome, dir_pos, sz, param_inst, pos, {}, {}, pos_data)
+                    is_deal_t_rec = (not is_deal_os_rec) and (str(deal_id).strip() in t_deals_rec)
+                    if is_deal_os_rec:
+                        param_inst = {"tipo_strategia": "ONESHOT", "timeframe_hours": cfg.get("timeframe_hours", 2)}
+                    elif is_deal_t_rec:
+                        param_inst = memoria_trend_attuale.get(nome, {})
+                    else:
+                        param_inst = memoria_attuale.get(nome, {})
+                    role_html = calcola_ruolo_posizione(nome, dir_pos, sz, param_inst, pos, {}, {}, pos_data, conto=conto_selezionato, is_oneshot=is_deal_os_rec)
                     role_clean = re.sub(r"<[^>]+>", "", role_html).strip()
 
                     # Stima P/L su KJ / TK per posizioni TREND

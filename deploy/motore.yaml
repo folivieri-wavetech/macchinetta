@@ -394,6 +394,24 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /data
+        - name: motore-oneshot
+          image: docker.wavetech.it/macchinetta:latest
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-u", "/data/Motore_OneShot.py", "FIORDOK_REALE"]
+          workingDir: /data
+          envFrom:
+            - secretRef:
+                name: macchinetta-secrets
+          resources:
+            requests:
+              cpu: 25m
+              memory: 64Mi
+            limits:
+              cpu: 150m
+              memory: 192Mi
+          volumeMounts:
+            - name: data
+              mountPath: /data
       volumes:
         - name: seed
           configMap:

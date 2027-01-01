@@ -239,9 +239,9 @@ DEFAULT_ONESHOT_FX_CATALOG = [
 ]
 
 DEFAULT_ONESHOT_CONFIG = {
-    "schema_version": 12,
+    "schema_version": 13,
     "enabled": False,                # Motore spento fino ad attivazione esplicita da Dashboard
-    "execution_mode": "OMBRA_SIM",   # OMBRA_SIM (zero ordini IG) | DEMO_IG (futuro, post-test)
+    "execution_mode": "LIVE_IG",     # LIVE_IG (DEMO_IG / REALE_IG su conto IG) | OMBRA_SIM (simulazione isolata)
     "capital_eur": 15000.0,
     "compound": False,
     "risk_per_trade_pct": 0.80,      # ~120.00 EUR su 15.000 EUR
@@ -260,7 +260,7 @@ DEFAULT_ONESHOT_CONFIG = {
         "trail_r": 0.5,
         "trail_timeframe_hours": 1,  # Aggiorna TS a ogni chiusura H1 (dopo 1a candela)
         "max_losses_per_day_per_market": 1,  # Freno anti-frullino: max 1 stop/giorno per strumento
-        "require_min_working_dist": True,
+        "require_min_working_dist": False,   # Regola 3.5: nessun skip preventivo su pendenti, 3 tentativi reali IG
         "respect_eod": True,
         "fresh_window_max_delay_min": 10,
     },
@@ -409,12 +409,42 @@ def merge_oneshot_config(custom_cfg: dict = None) -> dict:
                 m["eod_hour_rome"] = 22
                 m["min_size"] = 4.0
 
+    if raw_ver < 13:
+        cfg["strategy"]["require_min_working_dist"] = False
+        if cfg.get("execution_mode") in (None, "", "OMBRA_SIM"):
+            cfg["execution_mode"] = "LIVE_IG"
+
     for m in cfg.get("markets", []):
         if isinstance(m, dict):
             m["timeframe_hours"] = market_timeframe_hours(m)
 
-    cfg["schema_version"] = 12
+    cfg["schema_version"] = 13
     return cfg
+
+
+def resolve_oneshot_execution_mode(config_or_mode=None, conto: str = None) -> str:
+    """
+    Risolve la modalità operativa effettiva di OneShot:
+    - 'OMBRA_SIM' se esplicitamente selezionata simulazione isolata;
+    - 'REALE_IG' se in modalità live su un conto *_REALE (o forzato REALE_IG);
+    - 'DEMO_IG' negli altri casi live su conto Demo.
+    """
+    import os
+
+    if isinstance(config_or_mode, dict):
+        raw_mode = str(config_or_mode.get("execution_mode", "LIVE_IG") or "LIVE_IG").strip().upper()
+    else:
+        raw_mode = str(config_or_mode or "LIVE_IG").strip().upper()
+
+    if raw_mode == "OMBRA_SIM":
+        return "OMBRA_SIM"
+    if raw_mode in ("REALE", "REALE_IG"):
+        return "REALE_IG"
+
+    acc_name = str(conto or os.path.basename(os.path.abspath(os.getcwd())) or "").strip().upper()
+    if "_REALE" in acc_name:
+        return "REALE_IG"
+    return "DEMO_IG"
 
 
 def market_timeframe_hours(market: dict) -> int:

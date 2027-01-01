@@ -143,3 +143,9 @@ Prima di abilitare ordini reali IG su OneShot (`DEMO_IG`, e poi `REALE`), esegui
      - **Freno giornaliero post-loss sullo stesso strumento ("anti-frullino"):** confrontare **rischio dimezzato (`0,375%`) dopo il `1°` loss giornaliero** sullo strumento e **`Max 1 loss/giorno` per strumento** (sui `4` mesi abbinati a `Gold 01–15 no 05` hanno ridotto `Gross Loss` del `-32% / -43%` e il `Max DD` da `-11,03%` a `-7,43% / -5,49%`).
      - *(Già verificato e scartato su `4` mesi IG: taglio `fakeout` a chiusura `H1`/`H2` e inversione contrarian su candele strette/ampie, entrambi peggiorativi su perdite e `PF`.)*
   9. **Decisione passaggi successivi:** solo dopo aver validato questi aggiustamenti sui `8–12` mesi, valutare l'eventuale implementazione dei punti `3.2–3.5` (Sezione 9) per il passaggio da `OMBRA_SIM` a `DEMO_IG`.
+
+---
+
+## 🚫 11. Regola Temporanea Strategie: Esclusione Completa di `FIORDOK_REALE`
+- **FINO A NUOVA DISPOSIZIONE ESPLICITA DELL'UTENTE:** Nei ragionamenti, nelle analisi, nelle simulazioni, nei riepiloghi e in ogni proposta sulle strategie **NON** menzionare né considerare mai `FIORDOK_REALE` ("Fiordok Real", né il relativo taglio/ripartizione `5.000 €`).
+- **Stato attivo dal `01/01/2027`:** Per tutto ciò che riguarda le strategie, `FIORDOK_REALE` non esiste finché non chiederai esplicitamente di cancellare questa regola.

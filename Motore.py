@@ -32,10 +32,18 @@ from dotenv import dotenv_values
 import io
 from trend_deals_manager import get_tutti_deal_trend_account, is_deal_trend
 try:
-    from oneshot_deals_manager import get_tutti_deal_oneshot_account
+    from oneshot_deals_manager import (
+        filtra_ordini_esclusi_oneshot,
+        get_tutti_deal_oneshot_account,
+        get_tutti_ordini_oneshot_account,
+    )
 except ImportError:
     def get_tutti_deal_oneshot_account(_account_dir=None):
         return set()
+    def get_tutti_ordini_oneshot_account(_account_dir=None):
+        return set()
+    def filtra_ordini_esclusi_oneshot(ord_list, account_dir=None, epic=None):
+        return [o for o in (ord_list or []) if epic is None or (o.get("marketData") or {}).get("epic") == epic]
 
 # Fix per console Windows cp1252 (permette la stampa delle emoji nelle finestre nere)
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', line_buffering=True)
@@ -50,7 +58,12 @@ def filtra_posizioni_range(pos_list, epic):
         p for p in pos_list
         if p.get('market', {}).get('epic') == epic
         and str(p.get('position', {}).get('dealId', '')).strip() not in excluded_deals
+        and not str(p.get('position', {}).get('dealReference', '')).startswith('OS_')
     ]
+
+def filtra_ordini_range(ord_list, epic=None):
+    """Filtra i working orders escludendo categoricamente gli ordini OCO appartenenti a OneShot."""
+    return filtra_ordini_esclusi_oneshot(ord_list, account_dir=None, epic=epic)
 
 # --- EFFETTI SONORI ---
 def suona_drumroll():
@@ -1047,10 +1060,9 @@ def pulisci_mercato(epic, headers_auth, nome_strumento, solo_pendenti=False, man
     resp_ordini = chiamata_api_sicura('GET', f"{BASE_URL}/workingorders", headers_auth)
     
     if resp_ordini and resp_ordini.status_code == 200:
-        for o in resp_ordini.json().get('workingOrders', []):
-            if o['marketData']['epic'] == epic:
-                chiamata_api_sicura('DELETE', f"{BASE_URL}/workingorders/otc/{o['workingOrderData']['dealId']}", headers_auth)
-                time.sleep(1.5) 
+        for o in filtra_ordini_range(resp_ordini.json().get('workingOrders', []), epic):
+            chiamata_api_sicura('DELETE', f"{BASE_URL}/workingorders/otc/{o['workingOrderData']['dealId']}", headers_auth)
+            time.sleep(1.5) 
     
     if solo_pendenti:
         return
@@ -1090,7 +1102,7 @@ def verifica_falso_allarme_ig(nome_strumento, epic, headers, target_size, target
     resp_ord_check = chiamata_api_sicura('GET', f"{BASE_URL}/workingorders", headers)
     falso_allarme_ord = False
     if resp_ord_check and resp_ord_check.status_code == 200:
-        ord_agg = [o for o in resp_ord_check.json().get('workingOrders', []) if o['marketData']['epic'] == epic]
+        ord_agg = filtra_ordini_range(resp_ord_check.json().get('workingOrders', []), epic)
         if no_stop:
             ord_agg = [o for o in ord_agg if o['workingOrderData'].get('orderType') == 'LIMIT']
         if target_dir:
@@ -1374,6 +1386,13 @@ def esegui_motore():
                 except Exception:
                     dati_mem_range = {}
 
+            if not richiede_working_orders:
+                try:
+                    if get_tutti_ordini_oneshot_account(None):
+                        richiede_working_orders = True
+                except Exception:
+                    pass
+
             if richiede_working_orders:
                 resp_ord_global = chiamata_api_sicura('GET', f"{BASE_URL}/workingorders", h)
                 if resp_ord_global and resp_ord_global.status_code == 200:
@@ -1419,7 +1438,7 @@ def esegui_motore():
                     ig_min_dist = dm["min_dist"] if dm else 0
 
                     posizioni = filtra_posizioni_range(posizioni_totali, epic)
-                    pendenti = [o for o in ordini_totali if o['marketData']['epic'] == epic]
+                    pendenti = filtra_ordini_range(ordini_totali, epic)
                     
                     min_param_impostato = min(param.get("opp", 0), param.get("dts", 0), param.get("tp", 0) / 4)
 

@@ -23,8 +23,10 @@ from macchinetta_oneshot import (
 class TestOneShotUsdMigration(unittest.TestCase):
     def test_defaults_use_usd_epics_for_gold_and_us500(self):
         cfg = get_default_oneshot_config()
-        self.assertEqual(cfg["schema_version"], 12)
+        self.assertEqual(cfg["schema_version"], 13)
+        self.assertEqual(cfg["execution_mode"], "LIVE_IG")
         self.assertFalse(cfg["compound"])
+        self.assertFalse(cfg["strategy"]["require_min_working_dist"])
         self.assertAlmostEqual(cfg["risk_per_trade_pct"], 0.80, places=2)
         self.assertEqual(cfg["strategy"]["trail_timeframe_hours"], 1)
         self.assertEqual(cfg["strategy"]["max_losses_per_day_per_market"], 1)
@@ -74,7 +76,10 @@ class TestOneShotUsdMigration(unittest.TestCase):
             json.dump(v10_state, f)
 
         loaded = carica_oneshot_state(tmp)
-        self.assertEqual(loaded["config"]["schema_version"], 12)
+        self.assertEqual(loaded["config"]["schema_version"], 13)
+        self.assertEqual(loaded["config"]["execution_mode"], "LIVE_IG")
+        self.assertFalse(loaded["config"]["strategy"]["require_min_working_dist"])
+        self.assertEqual(loaded["mode"], "DEMO_IG")
         self.assertFalse(loaded["config"]["compound"])
         self.assertAlmostEqual(loaded["config"]["risk_per_trade_pct"], 0.80, places=2)
         self.assertEqual(loaded["config"]["strategy"]["trail_timeframe_hours"], 1)
@@ -118,7 +123,9 @@ class TestOneShotUsdMigration(unittest.TestCase):
         with open(os.path.join(tmp, "oneshot_state.json"), "w", encoding="utf-8") as f:
             json.dump(v11_state, f)
         loaded11 = carica_oneshot_state(tmp)
-        self.assertEqual(loaded11["config"]["schema_version"], 12)
+        self.assertEqual(loaded11["config"]["schema_version"], 13)
+        self.assertEqual(loaded11["config"]["execution_mode"], "LIVE_IG")
+        self.assertFalse(loaded11["config"]["strategy"]["require_min_working_dist"])
         self.assertIn("IX.D.SPTRD.IEB.IP", loaded11["ranges"])
         self.assertNotIn("CS.D.CFEGOLD.CEB.IP", loaded11["ranges"])
         self.assertEqual(loaded11["day"]["losses_by_epic"].get("IX.D.SPTRD.IEB.IP"), 1)
@@ -160,7 +167,8 @@ class TestOneShotUsdMigration(unittest.TestCase):
             json.dump(v7_state, f)
 
         loaded = carica_oneshot_state(tmp)
-        self.assertEqual(loaded["config"]["schema_version"], 12)
+        self.assertEqual(loaded["config"]["schema_version"], 13)
+        self.assertEqual(loaded["config"]["execution_mode"], "LIVE_IG")
         self.assertTrue(loaded["config"]["enabled"])
         self.assertFalse(loaded["config"]["compound"])
         self.assertAlmostEqual(loaded["config"]["risk_per_trade_pct"], 0.80, places=2)
