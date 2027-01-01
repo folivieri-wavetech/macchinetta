@@ -2943,6 +2943,41 @@ else:
                             
         renderizza_sidebar_conti()
 
+        # --- PUSH LIVE POSSIBILI ENTRATE RADAR IN SIDEBAR (TRA CONTI REALI E RADAR TREND) ---
+        @st.fragment(run_every=15)
+        def renderizza_sidebar_possibili_entrate():
+            _, _, possibili_entrate = raccogli_stato_radar_trend(
+                st.session_state.get("conto_selezionato", conto_selezionato),
+                includi_pnl=False
+            )
+            if not possibili_entrate:
+                return
+
+            cards_html = ""
+            for item in possibili_entrate:
+                nome_s = item["nome"]
+                tf_s = item["tf"]
+                cards_html += (
+                    "<div style='display: flex; align-items: center; justify-content: space-between; gap: 6px; "
+                    "background: linear-gradient(135deg, rgba(245, 158, 11, 0.24) 0%, rgba(15, 23, 42, 0.96) 100%); "
+                    "border: 1.5px solid #f59e0b; border-radius: 7px; padding: 6px 10px; "
+                    "box-shadow: 0 0 10px rgba(245, 158, 11, 0.28);'>"
+                    f"<span style='color: #fde68a; font-size: 0.84rem; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;'>⚡ {nome_s}</span>"
+                    f"<span style='background: #f59e0b; color: #0f172a; font-size: 0.72rem; font-weight: 900; padding: 1px 7px; border-radius: 4px; letter-spacing: 0.4px; white-space: nowrap;'>{tf_s}</span>"
+                    "</div>"
+                )
+
+            st.html(
+                "<div style='margin-top: 10px; display: flex; flex-direction: column; gap: 6px;'>"
+                "<div style='font-size: 0.68rem; font-weight: 800; color: #fbbf24; letter-spacing: 0.8px; text-transform: uppercase; text-align: center;'>"
+                f"⚡ Possibili Entrate ({len(possibili_entrate)})"
+                "</div>"
+                f"{cards_html}"
+                "</div>"
+            )
+
+        renderizza_sidebar_possibili_entrate()
+
         # Pulsante RADAR TREND posizionato stabilmente fuori da ogni fragment temporizzato
         st.markdown("""
             <style>
@@ -3011,58 +3046,23 @@ else:
                 st.session_state.target_tab = "Radar"
             st.rerun()
 
+        st.markdown("<div style='margin-top: 14px;'></div>", unsafe_allow_html=True)
+        if st.button("🚪 Logout", key="btn_logout_side", width="stretch"):
+            st.session_state.logged_in = False
+            st.session_state.pop("nascondi_fiordok_reale", None)
+            st.rerun()
+
         # Pulsante XTRADER (riservato esclusivamente al ruolo MANAGER)
         if is_manager:
-            st.markdown("<div style='margin-top: 10px; margin-bottom: 5px;'></div>", unsafe_allow_html=True)
+            st.markdown("<div style='margin-top: 14px; margin-bottom: 5px;'></div>", unsafe_allow_html=True)
             is_xtrader_sel = (st.session_state.get("vista_sidebar", "CONTO") == "XTRADER")
-            if st.button("🚀 XTRADER", key="btn_xtrader_sidebar", type="primary" if is_xtrader_sel else "secondary", use_container_width=True):
+            if st.button("🚀 XTRADER", key="btn_xtrader_sidebar", type="primary" if is_xtrader_sel else "secondary", width="stretch"):
                 if is_xtrader_sel:
                     st.session_state.vista_sidebar = "CONTO"
                     st.session_state.target_tab = "Pfoglio"
                 else:
                     st.session_state.vista_sidebar = "XTRADER"
                 st.rerun()
-
-        # --- PUSH LIVE POSSIBILI ENTRATE RADAR IN SIDEBAR (SOTTO XTRADER) ---
-        @st.fragment(run_every=15)
-        def renderizza_sidebar_possibili_entrate():
-            _, _, possibili_entrate = raccogli_stato_radar_trend(
-                st.session_state.get("conto_selezionato", conto_selezionato),
-                includi_pnl=False
-            )
-            if not possibili_entrate:
-                return
-
-            cards_html = ""
-            for item in possibili_entrate:
-                nome_s = item["nome"]
-                tf_s = item["tf"]
-                cards_html += (
-                    "<div style='display: flex; align-items: center; justify-content: space-between; gap: 6px; "
-                    "background: linear-gradient(135deg, rgba(245, 158, 11, 0.24) 0%, rgba(15, 23, 42, 0.96) 100%); "
-                    "border: 1.5px solid #f59e0b; border-radius: 7px; padding: 6px 10px; "
-                    "box-shadow: 0 0 10px rgba(245, 158, 11, 0.28);'>"
-                    f"<span style='color: #fde68a; font-size: 0.84rem; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;'>⚡ {nome_s}</span>"
-                    f"<span style='background: #f59e0b; color: #0f172a; font-size: 0.72rem; font-weight: 900; padding: 1px 7px; border-radius: 4px; letter-spacing: 0.4px; white-space: nowrap;'>{tf_s}</span>"
-                    "</div>"
-                )
-
-            st.html(
-                "<div style='margin-top: 8px; display: flex; flex-direction: column; gap: 6px;'>"
-                "<div style='font-size: 0.68rem; font-weight: 800; color: #fbbf24; letter-spacing: 0.8px; text-transform: uppercase; text-align: center;'>"
-                f"⚡ Possibili Entrate ({len(possibili_entrate)})"
-                "</div>"
-                f"{cards_html}"
-                "</div>"
-            )
-
-        renderizza_sidebar_possibili_entrate()
-
-        st.markdown("<div style='margin-top: 14px;'></div>", unsafe_allow_html=True)
-        if st.button("🚪 Logout", key="btn_logout_side", width="stretch"):
-            st.session_state.logged_in = False
-            st.session_state.pop("nascondi_fiordok_reale", None)
-            st.rerun()
 
     ruolo = st.session_state.get("ruolo", "VIEWER")
     is_manager = (ruolo in ["MANAGER", "REGISTA"])
