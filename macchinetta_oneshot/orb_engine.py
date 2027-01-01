@@ -604,7 +604,7 @@ class OneShotEngine:
         strat = self.config.get("strategy", {})
         stop_mult = float(strat.get("stop_range_mult", 0.5) or 0.5)
         target_mode = strat.get("target_mode", "r")
-        target_r = float(strat.get("target_r", 2.0) or 2.0)
+        target_r = float(strat.get("target_r", 3.0) or 3.0)
         req_min_dist = bool(strat.get("require_min_working_dist", False))
         live_ig = self.is_live_ig()
 
@@ -1262,7 +1262,7 @@ def run_backtest_oneshot(
     strat = cfg.get("strategy", {})
     stop_mult = float(strat.get("stop_range_mult", 0.5) or 0.5)
     target_mode = strat.get("target_mode", "r")
-    target_r = float(strat.get("target_r", 2.0) or 2.0)
+    target_r = float(strat.get("target_r", 3.0) or 3.0)
     respect_eod = bool(strat.get("respect_eod", True))
     trail_tf = int(strat.get("trail_timeframe_hours", 1) or 1)
 

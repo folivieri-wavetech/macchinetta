@@ -415,7 +415,7 @@ class OneShotIgLiveBroker:
 
     def update_position_stop(self, market: dict, pos: dict, new_stop: float) -> str:
         """
-        Aggiorna lo Stop Loss su IG mantenendo invariato l'eventuale limitLevel (TP 2R).
+        Aggiorna lo Stop Loss su IG mantenendo invariato l'eventuale limitLevel (TP configurato).
         Ritorna 'ok' | 'not_found' | 'rejected'.
         """
         d_id = str(pos.get("deal_id") or pos.get("position_id") or "").strip()

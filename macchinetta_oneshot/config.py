@@ -239,7 +239,7 @@ DEFAULT_ONESHOT_FX_CATALOG = [
 ]
 
 DEFAULT_ONESHOT_CONFIG = {
-    "schema_version": 13,
+    "schema_version": 14,
     "enabled": False,                # Motore spento fino ad attivazione esplicita da Dashboard
     "execution_mode": "LIVE_IG",     # LIVE_IG (DEMO_IG / REALE_IG su conto IG) | OMBRA_SIM (simulazione isolata)
     "capital_eur": 15000.0,
@@ -253,7 +253,7 @@ DEFAULT_ONESHOT_CONFIG = {
     "strategy": {
         "window_mode": "hourly",
         "stop_range_mult": 0.5,
-        "target_r": 2.0,
+        "target_r": 3.0,
         "target_mode": "r",          # "r" | "eod"
         "trailing_enabled": True,    # TRAIL_0.5
         "trail_activation_r": 0.5,
@@ -414,11 +414,14 @@ def merge_oneshot_config(custom_cfg: dict = None) -> dict:
         if cfg.get("execution_mode") in (None, "", "OMBRA_SIM"):
             cfg["execution_mode"] = "LIVE_IG"
 
+    if raw_ver < 14:
+        cfg["strategy"]["target_r"] = 3.0
+
     for m in cfg.get("markets", []):
         if isinstance(m, dict):
             m["timeframe_hours"] = market_timeframe_hours(m)
 
-    cfg["schema_version"] = 13
+    cfg["schema_version"] = 14
     return cfg
 
 

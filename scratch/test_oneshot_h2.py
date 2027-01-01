@@ -345,10 +345,10 @@ class TestOneShotH2(unittest.TestCase):
                 candles[m["epic"]] = bars_m
         self.assertEqual(len(candles), 3)
         bt = run_backtest_oneshot(candles, cfg)
-        self.assertAlmostEqual(bt["pnl_totale_eur"], 25761.01, places=1)
-        self.assertEqual(bt["trades"], 1302)
-        self.assertAlmostEqual(bt["win_rate_pct"], 54.8, places=1)
-        self.assertAlmostEqual(bt["max_dd_pct"], -8.54, places=1)
+        self.assertAlmostEqual(bt["pnl_totale_eur"], 34009.17, places=1)
+        self.assertEqual(bt["trades"], 1264)
+        self.assertAlmostEqual(bt["win_rate_pct"], 54.1, places=1)
+        self.assertAlmostEqual(bt["max_dd_pct"], -7.40, places=1)
 
 
 if __name__ == "__main__":

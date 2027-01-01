@@ -672,7 +672,7 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                 loss_lbl = f" · Max {max_l_day} loss/gg" if max_l_day > 0 else ""
                 st.caption(
                     f"Regole attive: B1 {'/'.join(tf_labels)} · {cmp_lbl} · Stop {strat.get('stop_range_mult', 0.5)}x range · "
-                    f"Target {strat.get('target_r', 2.0)}R · TRAIL_0.5 ({trail_lbl}) · Rischio {cfg.get('risk_per_trade_pct', 0.80)}%{loss_lbl} · "
+                    f"Target {strat.get('target_r', 3.0)}R · TRAIL_0.5 ({trail_lbl}) · Rischio {cfg.get('risk_per_trade_pct', 0.80)}%{loss_lbl} · "
                     f"Cap {cfg.get('max_positions', 5)} pos / {cfg.get('max_same_direction', 3)} dir · "
                     f"Ultimo agg.: {upd_str}{feed_lbl}"
                 )
@@ -731,7 +731,7 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                 new_max_mpos = st.number_input("Max Margine/Pos (%)", min_value=5.0, max_value=100.0, value=float(cfg.get("max_margin_per_pos_pct", 35.0)), step=5.0, format="%.0f", key=f"os_mmpos_{conto_selezionato}", disabled=(not is_operativo))
             with p3:
                 new_stop_m = st.number_input("Stop (x Range)", min_value=0.1, max_value=3.0, value=float(strat.get("stop_range_mult", 0.5)), step=0.1, format="%.2f", key=f"os_stopm_{conto_selezionato}", disabled=(not is_operativo))
-                new_tgt_r = st.number_input("Target (multiplo R)", min_value=0.5, max_value=10.0, value=float(strat.get("target_r", 2.0)), step=0.25, format="%.2f", key=f"os_tgtr_{conto_selezionato}", disabled=(not is_operativo))
+                new_tgt_r = st.number_input("Target (multiplo R)", min_value=0.5, max_value=10.0, value=float(strat.get("target_r", 3.0)), step=0.25, format="%.2f", key=f"os_tgtr_{conto_selezionato}", disabled=(not is_operativo))
                 new_max_losses_day = st.number_input("Max Loss/Giorno per Strumento (0=∞)", min_value=0, max_value=10, value=int(strat.get("max_losses_per_day_per_market", 1)), step=1, key=f"os_mld_{conto_selezionato}", disabled=(not is_operativo))
                 cur_exec_opt = "OMBRA_SIM" if eff_mode == "OMBRA_SIM" else "LIVE_IG"
                 new_exec_mode = st.selectbox(
@@ -780,7 +780,7 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                 updated_markets.append(m_new)
 
             if st.button("💾 Salva Parametri e Strumenti OneShot", key=f"os_save_cfg_{conto_selezionato}", type="primary", disabled=(not is_operativo)):
-                cfg["schema_version"] = 13
+                cfg["schema_version"] = 14
                 cfg["execution_mode"] = str(new_exec_mode)
                 cfg["capital_eur"] = float(new_cap)
                 cfg["compound"] = bool(new_compound)

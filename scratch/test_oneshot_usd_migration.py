@@ -23,11 +23,12 @@ from macchinetta_oneshot import (
 class TestOneShotUsdMigration(unittest.TestCase):
     def test_defaults_use_usd_epics_for_gold_and_us500(self):
         cfg = get_default_oneshot_config()
-        self.assertEqual(cfg["schema_version"], 13)
+        self.assertEqual(cfg["schema_version"], 14)
         self.assertEqual(cfg["execution_mode"], "LIVE_IG")
         self.assertFalse(cfg["compound"])
         self.assertFalse(cfg["strategy"]["require_min_working_dist"])
         self.assertAlmostEqual(cfg["risk_per_trade_pct"], 0.80, places=2)
+        self.assertAlmostEqual(cfg["strategy"]["target_r"], 3.0, places=2)
         self.assertEqual(cfg["strategy"]["trail_timeframe_hours"], 1)
         self.assertEqual(cfg["strategy"]["max_losses_per_day_per_market"], 1)
         by_name = {m["name"]: m for m in cfg["markets"]}
@@ -76,9 +77,10 @@ class TestOneShotUsdMigration(unittest.TestCase):
             json.dump(v10_state, f)
 
         loaded = carica_oneshot_state(tmp)
-        self.assertEqual(loaded["config"]["schema_version"], 13)
+        self.assertEqual(loaded["config"]["schema_version"], 14)
         self.assertEqual(loaded["config"]["execution_mode"], "LIVE_IG")
         self.assertFalse(loaded["config"]["strategy"]["require_min_working_dist"])
+        self.assertAlmostEqual(loaded["config"]["strategy"]["target_r"], 3.0, places=2)
         self.assertEqual(loaded["mode"], "DEMO_IG")
         self.assertFalse(loaded["config"]["compound"])
         self.assertAlmostEqual(loaded["config"]["risk_per_trade_pct"], 0.80, places=2)
@@ -123,9 +125,10 @@ class TestOneShotUsdMigration(unittest.TestCase):
         with open(os.path.join(tmp, "oneshot_state.json"), "w", encoding="utf-8") as f:
             json.dump(v11_state, f)
         loaded11 = carica_oneshot_state(tmp)
-        self.assertEqual(loaded11["config"]["schema_version"], 13)
+        self.assertEqual(loaded11["config"]["schema_version"], 14)
         self.assertEqual(loaded11["config"]["execution_mode"], "LIVE_IG")
         self.assertFalse(loaded11["config"]["strategy"]["require_min_working_dist"])
+        self.assertAlmostEqual(loaded11["config"]["strategy"]["target_r"], 3.0, places=2)
         self.assertIn("IX.D.SPTRD.IEB.IP", loaded11["ranges"])
         self.assertNotIn("CS.D.CFEGOLD.CEB.IP", loaded11["ranges"])
         self.assertEqual(loaded11["day"]["losses_by_epic"].get("IX.D.SPTRD.IEB.IP"), 1)
@@ -167,9 +170,10 @@ class TestOneShotUsdMigration(unittest.TestCase):
             json.dump(v7_state, f)
 
         loaded = carica_oneshot_state(tmp)
-        self.assertEqual(loaded["config"]["schema_version"], 13)
+        self.assertEqual(loaded["config"]["schema_version"], 14)
         self.assertEqual(loaded["config"]["execution_mode"], "LIVE_IG")
         self.assertTrue(loaded["config"]["enabled"])
+        self.assertAlmostEqual(loaded["config"]["strategy"]["target_r"], 3.0, places=2)
         self.assertFalse(loaded["config"]["compound"])
         self.assertAlmostEqual(loaded["config"]["risk_per_trade_pct"], 0.80, places=2)
         self.assertEqual(loaded["capital_eur"], 15000.0)
@@ -258,6 +262,17 @@ class TestOneShotUsdMigration(unittest.TestCase):
         self.assertEqual(bars[0]["ts"], 1790838000000)
         self.assertEqual(bars[1]["ts"], 1798578000000)
         self.assertIn("Archivio IG + Streaming", lbl)
+
+    def test_v13_target_r_migrates_to_v14_3r_and_v14_preserves_custom(self):
+        cfg_v13 = {"schema_version": 13, "strategy": {"target_r": 2.0}}
+        migrated = merge_oneshot_config(cfg_v13)
+        self.assertEqual(migrated["schema_version"], 14)
+        self.assertAlmostEqual(migrated["strategy"]["target_r"], 3.0, places=2)
+
+        cfg_v14_custom = {"schema_version": 14, "strategy": {"target_r": 2.5}}
+        preserved = merge_oneshot_config(cfg_v14_custom)
+        self.assertEqual(preserved["schema_version"], 14)
+        self.assertAlmostEqual(preserved["strategy"]["target_r"], 2.5, places=2)
 
 
 if __name__ == "__main__":
