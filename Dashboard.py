@@ -2829,18 +2829,15 @@ else:
                         st.session_state.vista_sidebar = "CONTO"
                         st.rerun()
                 if mostra_preview_bongiolo:
+                    cap_bp = formatta_eur(3278.0)
+                    dur_sec_bp = max(0, int(time.time()) % 86400)
+                    dur_bp_str = f"{dur_sec_bp // 3600}h {(dur_sec_bp % 3600) // 60}m"
                     label_bongiolo_prev = (
-                        "🟡 BONGIOLO :orange[3.278,00 €]\n\n"
-                        "🟢 Connesso :gray[0,00 €]\n\n"
-                        "⚪ Disp : :green[3.278,00 €] :gray[0,00 €]"
+                        f"🟡 BONGIOLO :orange[{cap_bp} €]\n\n"
+                        f"🟢 Connesso: {dur_bp_str} :gray[0,00 €]\n\n"
+                        f"⚪ Disp : :green[{cap_bp} €] :gray[0,00 €]"
                     )
-                    if st.button(
-                        label_bongiolo_prev,
-                        key="side_acc_BONGIOLO_REALE_PREVIEW",
-                        type="secondary",
-                        width="stretch",
-                        help="Conto reale BONGIOLO (anteprima dimostrativa).",
-                    ):
+                    if st.button(label_bongiolo_prev, key="side_acc_BONGIOLO_REALE_PREVIEW", type="secondary", use_container_width=True):
                         st.toast("🟡 Conto reale BONGIOLO (3.278,00 €) — anteprima dimostrativa.", icon="ℹ️")
                             
         renderizza_sidebar_conti()
