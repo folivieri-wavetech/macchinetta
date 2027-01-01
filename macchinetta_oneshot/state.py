@@ -214,7 +214,7 @@ def azzera_oneshot_state(conto: str, preserva_storico: bool = True) -> dict:
     old = carica_oneshot_state(conto)
     cfg = copy.deepcopy(old.get("config") or get_default_oneshot_config())
     cap = float(cfg.get("capital_eur", 15000.0) or 15000.0)
-    new_st = crea_stato_iniziale_oneshot(cfg)
+    new_st = crea_stato_iniziale_oneshot(cfg, conto=conto)
     new_st["capital_eur"] = cap
     new_st["peak_equity_eur"] = cap
     new_st["ui_seq"] = int(old.get("ui_seq", 0) or 0) + 1
