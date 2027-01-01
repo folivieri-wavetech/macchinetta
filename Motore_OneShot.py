@@ -77,20 +77,20 @@ def is_rollover_oneshot(now_ms: int) -> bool:
     """
     True nella finestra di Rollover notturno / apertura domenica:
     - Domenica sera: 21:58 - 23:59:59
-    - Lun-Ven sera/notte: 22:45 - 23:59:59 e 00:00 - 00:14:59
+    - Lun-Ven sera/notte: 22:45 - 23:59:59 e 00:00 - 00:01:59 (riapre alle 00:02 per Gold 00-22)
     """
     dt = _rome_dt(now_ms)
     t = dt.time()
     wd = dt.weekday()
     if wd == 6 and t >= datetime.time(21, 58):
         return True
-    if wd in (0, 1, 2, 3, 4) and (t >= datetime.time(22, 45) or t < datetime.time(0, 15)):
+    if wd in (0, 1, 2, 3, 4) and (t >= datetime.time(22, 45) or t < datetime.time(0, 2)):
         return True
     return False
 
 
 def is_market_paused_oneshot(now_ms: int) -> bool:
-    """True quando OneShot è in pausa Weekend o Rollover (nessuna acquisizione fino alle 00:15)."""
+    """True quando OneShot è in pausa Weekend o Rollover (nessuna acquisizione fino alle 00:02)."""
     return is_weekend_oneshot(now_ms) or is_rollover_oneshot(now_ms)
 
 
@@ -611,10 +611,23 @@ class OneShotRunner:
             "close": float(bar["close"]),
         }
         salva_candela_oneshot(self.conto_dir, mkt["name"], bar_h1, timeframe="HOUR")
+        q = self._latest_quotes.get(epic, {})
+        mutated = False
+        if epic in (self.engine.state.get("positions") or {}):
+            trail_evs = self.engine.on_h1_trailing_close(
+                epic=epic,
+                bar_h1=bar_h1,
+                now_ts=now_ms,
+                bid_live=q.get("bid"),
+                offer_live=q.get("offer"),
+                fx_to_eur_override=self._fx_override_for(mkt, fx_rates),
+            )
+            if self._record_journal(trail_evs, market_map):
+                mutated = True
+
         bar_for_engine = self._assemble_tf_bar_on_h1_close(epic, mkt, bar_h1)
         if not bar_for_engine:
-            return False
-        q = self._latest_quotes.get(epic, {})
+            return mutated
         evs = self.engine.on_hour_bar_closed(
             epic=epic,
             bar=bar_for_engine,
@@ -624,7 +637,9 @@ class OneShotRunner:
             fx_to_eur_override=self._fx_override_for(mkt, fx_rates),
             external_open_epics=ext_epics,
         )
-        return self._record_journal(evs, market_map)
+        if self._record_journal(evs, market_map):
+            mutated = True
+        return mutated
 
     def _update_local_h1_bar(
         self,

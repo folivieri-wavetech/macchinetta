@@ -72,7 +72,7 @@ def crea_stato_iniziale_oneshot(config: dict = None) -> dict:
         "capital_eur": cap,
         "realised_pnl_eur": 0.0,
         "peak_equity_eur": cap,
-        "day": {"key": "", "pnl_eur": 0.0},
+        "day": {"key": "", "pnl_eur": 0.0, "losses_by_epic": {}},
         "ranges": {},
         "working_orders": {},
         "positions": {},
@@ -152,16 +152,44 @@ def carica_oneshot_state(conto: str = None) -> dict:
             merged["ranges"] = {}
             merged["working_orders"] = {}
             merged["last_processed_ts"] = {}
-        elif raw_ver < 11:
-            # Allineamento DAX 40 a 07-17 H2: invalida solo eventuali range/working/last_processed DAX con vecchia griglia 08-22.
-            dax_ep = "IX.D.DAX.IFMM.IP"
+        elif raw_ver < 12:
+            if raw_ver < 11:
+                # Allineamento DAX 40 a griglia 07:00
+                dax_ep = "IX.D.DAX.IFMM.IP"
+                if isinstance(merged.get("ranges"), dict):
+                    merged["ranges"].pop(dax_ep, None)
+                if isinstance(merged.get("last_processed_ts"), dict):
+                    merged["last_processed_ts"].pop(dax_ep, None)
+                if isinstance(merged.get("working_orders"), dict):
+                    for k_wo in [k for k, v in merged["working_orders"].items() if (v or {}).get("epic") == dax_ep or str(k).startswith(f"{dax_ep}:")]:
+                        merged["working_orders"].pop(k_wo, None)
+            # Allineamento Spot Gold a griglia pari 00-22 H2: invalida range/working/last_processed dispari 01-22
+            gold_ep = "CS.D.CFEGOLD.CEB.IP"
             if isinstance(merged.get("ranges"), dict):
-                merged["ranges"].pop(dax_ep, None)
+                merged["ranges"].pop(gold_ep, None)
             if isinstance(merged.get("last_processed_ts"), dict):
-                merged["last_processed_ts"].pop(dax_ep, None)
+                merged["last_processed_ts"].pop(gold_ep, None)
             if isinstance(merged.get("working_orders"), dict):
-                for k_wo in [k for k, v in merged["working_orders"].items() if (v or {}).get("epic") == dax_ep or str(k).startswith(f"{dax_ep}:")]:
+                for k_wo in [k for k, v in merged["working_orders"].items() if (v or {}).get("epic") == gold_ep or str(k).startswith(f"{gold_ep}:")]:
                     merged["working_orders"].pop(k_wo, None)
+
+        # Inizializza/ricostruisci losses_by_epic dal giorno corrente se mancante nel file su disco
+        day_obj = merged.get("day")
+        raw_day = raw.get("day") if isinstance(raw.get("day"), dict) else {}
+        if isinstance(day_obj, dict) and not isinstance(raw_day.get("losses_by_epic"), dict):
+            dk = str(day_obj.get("key") or "")
+            lmap = {}
+            if dk:
+                for tr in merged.get("closed", []):
+                    if not isinstance(tr, dict) or tr.get("escluso_pfoglio"):
+                        continue
+                    ex_ts = tr.get("exit_ts")
+                    ep_t = tr.get("epic")
+                    if ep_t and ex_ts and float(tr.get("pnl_eur", 0.0) or 0.0) <= 0:
+                        dt_ex = datetime.datetime.fromtimestamp(float(ex_ts) / 1000.0, tz=datetime.timezone.utc).astimezone(_TZ_ROME)
+                        if dt_ex.strftime("%Y-%m-%d") == dk:
+                            lmap[ep_t] = lmap.get(ep_t, 0) + 1
+            day_obj["losses_by_epic"] = lmap
         return merged
     except Exception:
         return default_st

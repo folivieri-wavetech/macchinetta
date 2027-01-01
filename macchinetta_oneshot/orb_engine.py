@@ -248,8 +248,10 @@ def apply_trailing_bar(
     journal_events: list = None,
 ) -> bool:
     """
-    TRAIL_0.5 a chiusura barra oraria (condiviso tra Simulazione Live e Backtest).
-    Aggiorna pos['stop'] sul breakeven dopo +0.5R e poi a 0.5R dietro al miglior prezzo raggiunto.
+    TRAIL_0.5 a chiusura candela (H1 ogni ora oppure H2):
+    - se l'intera barra e' successiva all'ingresso (bar_ts > entry_ts), usa estremo H/L (e live_mfe se tracciato);
+    - se e' la candela stessa in cui e' avvenuto l'ingresso (bar_ts <= entry_ts < bar_end_ts),
+      usa rigorosamente il solo MFE post-ingresso (live_mfe da tick reali, altrimenti close) evitando massimi pre-entry.
     """
     strat = config.get("strategy", {})
     if not strat.get("trailing_enabled", True):
@@ -263,8 +265,11 @@ def apply_trailing_bar(
         return False
 
     bar_ts = int(bar["ts"])
+    bar_span_ms = int(bar.get("tf_hours", 1) or 1) * HOUR_MS
+    bar_end_ts = int(bar.get("end_ts") or (bar_ts + bar_span_ms))
+    entry_ts = int(pos["entry_ts"])
     last_trail_ts = pos.get("last_trail_bar_ts")
-    if bar_ts <= int(pos["entry_ts"]):
+    if bar_end_ts <= entry_ts:
         return False
     if last_trail_ts is not None and bar_ts <= int(last_trail_ts):
         return False
@@ -277,12 +282,23 @@ def apply_trailing_bar(
     mfe = float(pos.get("trail_mfe", 0.0) or 0.0)
     updated = False
 
-    fav = float(bar["high"]) if dir_sgn == 1 else float(bar["low"])
-    fdist = (fav - entry_fill) * dir_sgn
+    close_fdist = (float(bar["close"]) - entry_fill) * dir_sgn
+    if bar_ts > entry_ts:
+        fav = float(bar["high"]) if dir_sgn == 1 else float(bar["low"])
+        fdist = (fav - entry_fill) * dir_sgn
+        if pos.get("live_mfe_tracked"):
+            fdist = max(fdist, float(pos.get("live_mfe", 0.0) or 0.0))
+    else:
+        # Prima candela in corso al momento dell'ingresso: solo MFE post-entry da tick reali (o chiusura)
+        if pos.get("live_mfe_tracked"):
+            fdist = max(close_fdist, float(pos.get("live_mfe", 0.0) or 0.0))
+        else:
+            fdist = close_fdist
+
     if fdist > mfe:
         mfe = fdist
 
-    if active or fdist >= act_r * risk:
+    if active or mfe >= act_r * risk:
         active = True
         candidate = entry_fill + dir_sgn * (mfe - trail_r * risk)
         new_stop = max(stop, candidate) if dir_sgn == 1 else min(stop, candidate)
@@ -390,8 +406,11 @@ class OneShotEngine:
         self.state["realised_pnl_eur"] = round(float(self.state.get("realised_pnl_eur", 0.0) or 0.0) + pnl_eur, 2)
         day_key, _ = rome_parts(exit_ts)
         if self.state.get("day", {}).get("key") != day_key:
-            self.state["day"] = {"key": day_key, "pnl_eur": 0.0}
+            self.state["day"] = {"key": day_key, "pnl_eur": 0.0, "losses_by_epic": {}}
         self.state["day"]["pnl_eur"] = round(float(self.state["day"].get("pnl_eur", 0.0) or 0.0) + pnl_eur, 2)
+        if pnl_eur <= 0:
+            lmap = self.state["day"].setdefault("losses_by_epic", {})
+            lmap[pos["epic"]] = int(lmap.get(pos["epic"], 0) or 0) + 1
 
         trade = {
             "epic": pos["epic"],
@@ -459,6 +478,8 @@ class OneShotEngine:
             "position_id": pos_id,
             "trail_active": False,
             "trail_mfe": 0.0,
+            "live_mfe": 0.0,
+            "live_mfe_tracked": False,
             "source": "working_order_sim",
         }
         self.state.setdefault("positions", {})[market["epic"]] = pos
@@ -511,6 +532,17 @@ class OneShotEngine:
         fx_to_eur_override: float = None,
     ) -> int:
         epic = market["epic"]
+        if self._is_daily_loss_locked(epic, rng["day_key"]):
+            rng["status"] = "daily_limit"
+            self.state.setdefault("counters", {})["skipped"] = int(self.state["counters"].get("skipped", 0) or 0) + 1
+            journal_events.append({
+                "kind": "skip",
+                "ts": now_ts,
+                "epic": epic,
+                "name": market["name"],
+                "reason": "max_losses_day",
+            })
+            return 0
         strat = self.config.get("strategy", {})
         stop_mult = float(strat.get("stop_range_mult", 0.5) or 0.5)
         target_mode = strat.get("target_mode", "r")
@@ -519,6 +551,7 @@ class OneShotEngine:
 
         width = float(rng["high"]) - float(rng["low"])
         stop_distance = stop_mult * width
+
         equity = equity_eur(self.state) if self.config.get("compound", True) else float(self.state.get("capital_eur", 15000.0))
         used_margin = total_open_margin(self.state, self._market_map(include_disabled=True))
 
@@ -631,6 +664,17 @@ class OneShotEngine:
             self.state.setdefault("counters", {})["skipped"] = int(self.state["counters"].get("skipped", 0) or 0) + 1
         return placed
 
+    def _is_daily_loss_locked(self, epic: str, day_key: str) -> bool:
+        """True se lo strumento ha già raggiunto il limite giornaliero di operazioni in perdita."""
+        max_losses = int((self.config.get("strategy") or {}).get("max_losses_per_day_per_market", 0) or 0)
+        if max_losses <= 0:
+            return False
+        day_obj = self.state.get("day") or {}
+        if day_obj.get("key") != day_key:
+            return False
+        losses = int((day_obj.get("losses_by_epic") or {}).get(epic, 0) or 0)
+        return losses >= max_losses
+
     def roll_day_if_needed(self, day_key: str) -> bool:
         """
         Aggiorna il giorno corrente ed elimina da state['ranges'] i range di giorni precedenti.
@@ -638,7 +682,7 @@ class OneShotEngine:
         """
         changed = False
         if (self.state.get("day") or {}).get("key") != day_key:
-            self.state["day"] = {"key": day_key, "pnl_eur": 0.0}
+            self.state["day"] = {"key": day_key, "pnl_eur": 0.0, "losses_by_epic": {}}
             changed = True
         ranges_map = self.state.get("ranges")
         if isinstance(ranges_map, dict) and ranges_map:
@@ -647,6 +691,58 @@ class OneShotEngine:
                 ranges_map.pop(ep, None)
                 changed = True
         return changed
+
+    def on_h1_trailing_close(
+        self,
+        epic: str,
+        bar_h1: dict,
+        now_ts: int,
+        bid_live: float | None = None,
+        offer_live: float | None = None,
+        fx_to_eur_override: float = None,
+    ) -> list[dict]:
+        """
+        Aggiorna TRAIL_0.5 (o chiusura EOD) alla chiusura di OGNI candela H1 (1h) quando c'e' una
+        posizione aperta e trail_timeframe_hours == 1, anche su strumenti B1 in H2.
+        """
+        journal_events: list[dict] = []
+        market = self._market_map(include_disabled=False).get(epic)
+        if not market:
+            return journal_events
+        trail_tf = int((self.config.get("strategy") or {}).get("trail_timeframe_hours", 1) or 1)
+        if trail_tf != 1:
+            return journal_events
+        pos = (self.state.get("positions") or {}).get(epic)
+        if not pos:
+            return journal_events
+
+        now_day_key, now_hour = rome_parts(now_ts)
+        self.roll_day_if_needed(now_day_key)
+        if self._pending_for_epic(epic):
+            self._cancel_pending_for_epic(epic, "position_open", journal_events, now_ts)
+
+        pos_day, _ = rome_parts(pos["entry_ts"])
+        respect_eod = bool((self.config.get("strategy") or {}).get("respect_eod", True))
+        if respect_eod and (now_hour >= int(market.get("eod_hour_rome", 17)) or pos_day != now_day_key):
+            exit_px = (
+                (bid_live if bid_live else float(bar_h1["close"]))
+                if pos["direction"] == "LONG"
+                else (offer_live if offer_live else float(bar_h1["close"]))
+            )
+            self._close_position(market, pos, now_ts, exit_px, "time", journal_events, fx_to_eur_override=fx_to_eur_override)
+            return journal_events
+
+        h1_bar = {
+            "ts": int(bar_h1["ts"]),
+            "end_ts": int(bar_h1.get("end_ts") or (int(bar_h1["ts"]) + HOUR_MS)),
+            "tf_hours": 1,
+            "open": float(bar_h1["open"]),
+            "high": float(bar_h1["high"]),
+            "low": float(bar_h1["low"]),
+            "close": float(bar_h1["close"]),
+        }
+        apply_trailing_bar(pos, h1_bar, self.config, bid_live=bid_live, offer_live=offer_live, journal_events=journal_events)
+        return journal_events
 
     def on_hour_bar_closed(
         self,
@@ -659,8 +755,8 @@ class OneShotEngine:
         external_open_epics: set = None,
     ) -> list[dict]:
         """
-        Elabora la chiusura di una barra oraria H1 per lo strumento (Simulazione Live stile Ombra).
-        Aggiorna trailing TRAIL_0.5 sulle posizioni aperte o arma il nuovo range B1 dell'ora successiva.
+        Elabora la chiusura di una barra (H1 o H2) per lo strumento (Simulazione Live stile Ombra).
+        Aggiorna trailing (se non gia' gestito su H1) sulle posizioni aperte o arma il nuovo range B1.
         """
         journal_events: list[dict] = []
         market = self._market_map(include_disabled=False).get(epic)
@@ -690,9 +786,11 @@ class OneShotEngine:
                 )
                 self._close_position(market, pos, now_ts, exit_px, "time", journal_events, fx_to_eur_override=fx_to_eur_override)
             else:
-                apply_trailing_bar(
-                    pos, bar, self.config, bid_live=bid_live, offer_live=offer_live, journal_events=journal_events
-                )
+                trail_tf = int((self.config.get("strategy") or {}).get("trail_timeframe_hours", 1) or 1)
+                if trail_tf != 1 or int(bar.get("tf_hours") or 1) <= 1:
+                    apply_trailing_bar(
+                        pos, bar, self.config, bid_live=bid_live, offer_live=offer_live, journal_events=journal_events
+                    )
             return journal_events
 
         # Pulisci eventuali working orders di finestre precedenti scadute
@@ -705,6 +803,25 @@ class OneShotEngine:
             return journal_events
 
         if not is_hourly_range_hour(market, hour_rome):
+            return journal_events
+
+        if self._is_daily_loss_locked(epic, day_key):
+            tf_h_l = int(bar.get("tf_hours") or market_timeframe_hours(market))
+            bar_span_l = tf_h_l * HOUR_MS
+            bar_end_l = int(bar.get("end_ts") or (bar_ts + bar_span_l))
+            self.state.setdefault("ranges", {})[epic] = {
+                "day_key": day_key,
+                "bar_ts": bar_ts,
+                "bar_end_ts": bar_end_l,
+                "tf_hours": tf_h_l,
+                "high": float(bar["high"]),
+                "low": float(bar["low"]),
+                "range_pct": 0.0,
+                "status": "daily_limit",
+                "expires_at": bar_end_l + bar_span_l,
+            }
+            self.state.setdefault("counters", {})["skipped"] = int(self.state["counters"].get("skipped", 0) or 0) + 1
+            journal_events.append({"kind": "skip", "ts": now_ts, "epic": epic, "name": market["name"], "reason": "max_losses_day"})
             return journal_events
 
         # Forma range B1 sulla barra chiusa (H1 o H2)
@@ -779,10 +896,17 @@ class OneShotEngine:
         eod_h = int(market.get("eod_hour_rome", 17))
         pos = (self.state.get("positions") or {}).get(epic)
 
-        # 1. Gestione posizione simulata aperta (EOD, Stop, Target)
+        # 1. Gestione posizione simulata aperta (MFE tick-by-tick, EOD, Stop, Target)
         if pos:
             if self._pending_for_epic(epic):
                 self._cancel_pending_for_epic(epic, "position_open", journal_events, now_ts)
+
+            dir_sgn_t = 1 if pos["direction"] == "LONG" else -1
+            fav_t = float(bid) if dir_sgn_t == 1 else float(offer)
+            fdist_t = (fav_t - float(pos["entry_fill"])) * dir_sgn_t
+            if fdist_t > float(pos.get("live_mfe", 0.0) or 0.0):
+                pos["live_mfe"] = fdist_t
+            pos["live_mfe_tracked"] = True
 
             pos_day, _ = rome_parts(pos["entry_ts"])
             if respect_eod and (hour_rome >= eod_h or pos_day != day_key):
@@ -865,6 +989,21 @@ class OneShotEngine:
                     "reason": "oco_opposite_filled",
                 })
 
+        if self._is_daily_loss_locked(epic, day_key):
+            if rng:
+                rng["status"] = "daily_limit"
+            self.state.setdefault("counters", {})["skipped"] = int(self.state["counters"].get("skipped", 0) or 0) + 1
+            journal_events.append({
+                "kind": "skip",
+                "ts": now_ts,
+                "epic": epic,
+                "name": market["name"],
+                "direction": order["direction"],
+                "boundary": order["boundary"],
+                "reason": "max_losses_day",
+            })
+            return journal_events
+
         equity = equity_eur(self.state) if self.config.get("compound", True) else float(self.state.get("capital_eur", 15000.0))
         order_margin = order.get("margin_eur")
         if order_margin is None:
@@ -912,18 +1051,20 @@ def run_backtest_oneshot(
     fx_rates: dict[str, float] = None,
 ) -> dict:
     """
-    Backtest cronologico multi-strumento fedele a B1 su candele orarie H1 (incluso TRAIL_0.5,
-    vincoli IG min_size / min_stop_dist, limiti max_positions / max_same_direction / nozionale ed EOD).
+    Backtest cronologico multi-strumento fedele alla realtà Live su IG:
+    - costruisce i range B1 nel timeframe configurato (H1 o H2);
+    - simula ingresso, stop/target ed EOD su granularità H1 (evitando illusioni intra-barra H2);
+    - aggiorna TRAIL_0.5 a cadenza configurata (H1 ogni ora oppure H2) con blocco giornaliero loss.
     """
     cfg = merge_oneshot_config(config)
-    cap = float(cfg.get("capital_eur", 35000.0) or 35000.0)
+    cap = float(cfg.get("capital_eur", 15000.0) or 15000.0)
     state = {
         "mode": "BACKTEST",
         "config": cfg,
         "capital_eur": cap,
         "realised_pnl_eur": 0.0,
         "peak_equity_eur": cap,
-        "day": {"key": "", "pnl_eur": 0.0},
+        "day": {"key": "", "pnl_eur": 0.0, "losses_by_epic": {}},
         "ranges": {},
         "working_orders": {},
         "positions": {},
@@ -936,12 +1077,36 @@ def run_backtest_oneshot(
     market_map = {m["epic"]: m for m in cfg.get("markets", []) if m.get("enabled", True)}
 
     timeline = []
+    h2_ranges_by_end: dict[str, dict[int, dict]] = {}
     for ep, c_list in (candles_by_epic or {}).items():
-        if ep not in market_map:
+        if ep not in market_map or not c_list:
             continue
-        agg_bars = aggregate_candles_to_timeframe(c_list or [], market_map[ep])
-        for bar in agg_bars:
-            timeline.append((int(bar["ts"]), ep, bar))
+        mkt = market_map[ep]
+        tf_h = market_timeframe_hours(mkt)
+        has_h1_raw = any(int(b.get("tf_hours") or 1) == 1 for b in c_list)
+        if tf_h > 1 and has_h1_raw:
+            dedup_h1 = {}
+            for b in c_list:
+                if isinstance(b, dict) and b.get("ts") is not None:
+                    dedup_h1[int(b["ts"])] = {
+                        "ts": int(b["ts"]),
+                        "open": float(b["open"]),
+                        "high": float(b["high"]),
+                        "low": float(b["low"]),
+                        "close": float(b["close"]),
+                    }
+            h2_map = {}
+            for b2 in aggregate_candles_to_timeframe(list(dedup_h1.values()), mkt):
+                # L'ultima barra H1 del blocco H2 termina a end_ts = last_h1_ts + HOUR_MS
+                last_h1_ts = int(b2["end_ts"]) - HOUR_MS
+                h2_map[last_h1_ts] = b2
+            h2_ranges_by_end[ep] = h2_map
+            for ts_k in sorted(dedup_h1.keys()):
+                timeline.append((ts_k, ep, dedup_h1[ts_k], "H1"))
+        else:
+            agg_bars = aggregate_candles_to_timeframe(c_list, mkt)
+            for bar in agg_bars:
+                timeline.append((int(bar["ts"]), ep, bar, "AGG"))
     timeline.sort(key=lambda item: (item[0], item[1]))
 
     strat = cfg.get("strategy", {})
@@ -949,50 +1114,61 @@ def run_backtest_oneshot(
     target_mode = strat.get("target_mode", "r")
     target_r = float(strat.get("target_r", 2.0) or 2.0)
     respect_eod = bool(strat.get("respect_eod", True))
+    trail_tf = int(strat.get("trail_timeframe_hours", 1) or 1)
 
     journal: list[dict] = []
     max_dd_eur = 0.0
     max_dd_pct = 0.0
 
-    for bar_ts, epic, bar in timeline:
+    for bar_ts, epic, bar, bar_mode in timeline:
         market = market_map[epic]
         tf_h = market_timeframe_hours(market)
-        bar_span_ms = tf_h * HOUR_MS
-        bar_end_ts = int(bar.get("end_ts") or (bar_ts + bar_span_ms))
         eod_h = int(market.get("eod_hour_rome", 17))
         fx_ovr = (fx_rates or {}).get(market.get("currency"))
         day_key, hour_rome = rome_parts(bar_ts)
-        is_eod_bar = (hour_rome + tf_h >= eod_h) if tf_h > 1 else (hour_rome >= eod_h)
-        if state["day"]["key"] != day_key:
-            state["day"] = {"key": day_key, "pnl_eur": 0.0}
+        eng.roll_day_if_needed(day_key)
+
+        if bar_mode == "H1":
+            is_eod_bar = (hour_rome + 1 >= eod_h)
+            is_trail_bar = (trail_tf == 1) or (epic in h2_ranges_by_end and ((hour_rome - int(market.get("range_start_hour_rome", 9))) % tf_h == tf_h - 1))
+        else:
+            bar_span_ms = tf_h * HOUR_MS
+            is_eod_bar = (hour_rome + tf_h >= eod_h) if tf_h > 1 else (hour_rome >= eod_h)
+            is_trail_bar = True
 
         pos = state["positions"].get(epic)
+        closed_this_bar = False
         if pos:
             pos_day, _ = rome_parts(pos["entry_ts"])
+            closed_trade = None
             if respect_eod and pos_day != day_key:
-                eng._close_position(market, pos, bar_ts, float(bar["open"]), "time", journal, apply_cost_pct=True, fx_to_eur_override=fx_ovr)
-            elif bar_ts > pos["entry_ts"]:
+                closed_trade = eng._close_position(market, pos, bar_ts, float(bar["open"]), "time", journal, apply_cost_pct=True, fx_to_eur_override=fx_ovr)
+            elif bar_mode == "H1" or bar_ts > pos["entry_ts"]:
                 dir_u = pos["direction"]
                 b_high, b_low = float(bar["high"]), float(bar["low"])
                 if dir_u == "LONG":
                     if b_low <= float(pos["stop"]):
-                        eng._close_position(market, pos, bar_ts, float(pos["stop"]), "stop", journal, apply_cost_pct=True, fx_to_eur_override=fx_ovr)
+                        closed_trade = eng._close_position(market, pos, bar_ts, float(pos["stop"]), "stop", journal, apply_cost_pct=True, fx_to_eur_override=fx_ovr)
                     elif pos.get("target") is not None and b_high >= float(pos["target"]):
-                        eng._close_position(market, pos, bar_ts, float(pos["target"]), "target", journal, apply_cost_pct=True, fx_to_eur_override=fx_ovr)
+                        closed_trade = eng._close_position(market, pos, bar_ts, float(pos["target"]), "target", journal, apply_cost_pct=True, fx_to_eur_override=fx_ovr)
                     elif respect_eod and is_eod_bar:
-                        eng._close_position(market, pos, bar_ts, float(bar["close"]), "time", journal, apply_cost_pct=True, fx_to_eur_override=fx_ovr)
-                    else:
-                        apply_trailing_bar(pos, bar, cfg, bid_live=float(bar["close"]), offer_live=float(bar["close"]), journal_events=journal)
+                        closed_trade = eng._close_position(market, pos, bar_ts, float(bar["close"]), "time", journal, apply_cost_pct=True, fx_to_eur_override=fx_ovr)
+                    elif is_trail_bar:
+                        t_bar = {**bar, "end_ts": bar_ts + (HOUR_MS if bar_mode == "H1" else tf_h * HOUR_MS), "tf_hours": 1 if bar_mode == "H1" else tf_h}
+                        apply_trailing_bar(pos, t_bar, cfg, bid_live=float(bar["close"]), offer_live=float(bar["close"]), journal_events=journal)
                 else:
                     if b_high >= float(pos["stop"]):
-                        eng._close_position(market, pos, bar_ts, float(pos["stop"]), "stop", journal, apply_cost_pct=True, fx_to_eur_override=fx_ovr)
+                        closed_trade = eng._close_position(market, pos, bar_ts, float(pos["stop"]), "stop", journal, apply_cost_pct=True, fx_to_eur_override=fx_ovr)
                     elif pos.get("target") is not None and b_low <= float(pos["target"]):
-                        eng._close_position(market, pos, bar_ts, float(pos["target"]), "target", journal, apply_cost_pct=True, fx_to_eur_override=fx_ovr)
+                        closed_trade = eng._close_position(market, pos, bar_ts, float(pos["target"]), "target", journal, apply_cost_pct=True, fx_to_eur_override=fx_ovr)
                     elif respect_eod and is_eod_bar:
-                        eng._close_position(market, pos, bar_ts, float(bar["close"]), "time", journal, apply_cost_pct=True, fx_to_eur_override=fx_ovr)
-                    else:
-                        apply_trailing_bar(pos, bar, cfg, bid_live=float(bar["close"]), offer_live=float(bar["close"]), journal_events=journal)
-            # Controllo drawdown dopo eventuale chiusura
+                        closed_trade = eng._close_position(market, pos, bar_ts, float(bar["close"]), "time", journal, apply_cost_pct=True, fx_to_eur_override=fx_ovr)
+                    elif is_trail_bar:
+                        t_bar = {**bar, "end_ts": bar_ts + (HOUR_MS if bar_mode == "H1" else tf_h * HOUR_MS), "tf_hours": 1 if bar_mode == "H1" else tf_h}
+                        apply_trailing_bar(pos, t_bar, cfg, bid_live=float(bar["close"]), offer_live=float(bar["close"]), journal_events=journal)
+
+            if closed_trade is not None:
+                closed_this_bar = True
             eq_now = equity_eur(state)
             dd_eur = eq_now - float(state["peak_equity_eur"])
             dd_pct = (dd_eur / float(state["peak_equity_eur"]) * 100.0) if state["peak_equity_eur"] > 0 else 0.0
@@ -1001,26 +1177,35 @@ def run_backtest_oneshot(
             if dd_pct < max_dd_pct:
                 max_dd_pct = dd_pct
 
-            # B1: se chiuso su questa barra e ora ancora utile per range successivo, arma subito il nuovo range
-            if epic not in state["positions"] and is_hourly_range_hour(market, hour_rome):
-                width = float(bar["high"]) - float(bar["low"])
-                state["ranges"][epic] = {
-                    "day_key": day_key,
-                    "bar_ts": bar_ts,
-                    "bar_end_ts": bar_end_ts,
-                    "tf_hours": tf_h,
-                    "high": float(bar["high"]),
-                    "low": float(bar["low"]),
-                    "range_pct": round((width / float(bar["close"])) * 100.0, 4) if float(bar["close"]) > 0 else 0.0,
-                    "status": "waiting" if width > 0 else "ambiguous",
-                    "expires_at": bar_end_ts + bar_span_ms,
-                }
-            continue
+            if bar_mode == "AGG":
+                if epic not in state["positions"] and is_hourly_range_hour(market, hour_rome):
+                    bar_span_ms = tf_h * HOUR_MS
+                    bar_end_ts = int(bar.get("end_ts") or (bar_ts + bar_span_ms))
+                    width = float(bar["high"]) - float(bar["low"])
+                    state["ranges"][epic] = {
+                        "day_key": day_key,
+                        "bar_ts": bar_ts,
+                        "bar_end_ts": bar_end_ts,
+                        "tf_hours": tf_h,
+                        "high": float(bar["high"]),
+                        "low": float(bar["low"]),
+                        "range_pct": round((width / float(bar["close"])) * 100.0, 4) if float(bar["close"]) > 0 else 0.0,
+                        "status": "waiting" if width > 0 else "ambiguous",
+                        "expires_at": bar_end_ts + bar_span_ms,
+                    }
+                continue
 
         rng = state["ranges"].get(epic)
-        if rng and rng.get("day_key") == day_key and rng.get("status") == "waiting":
-            rng_end_ts = int(rng.get("bar_end_ts", int(rng["bar_ts"]) + bar_span_ms))
-            if bar_ts == rng_end_ts:
+        if epic not in state["positions"] and (bar_mode == "AGG" or not closed_this_bar) and rng and rng.get("day_key") == day_key and rng.get("status") == "waiting":
+            if bar_mode == "H1":
+                in_trig_window = int(rng.get("bar_end_ts", 0)) <= bar_ts < int(rng.get("expires_at", 0))
+                past_trig_window = bar_ts >= int(rng.get("expires_at", 0))
+            else:
+                rng_end_ts = int(rng.get("bar_end_ts", int(rng["bar_ts"]) + tf_h * HOUR_MS))
+                in_trig_window = (bar_ts == rng_end_ts)
+                past_trig_window = (bar_ts > rng_end_ts)
+
+            if in_trig_window:
                 upper = float(bar["high"]) >= float(rng["high"])
                 lower = float(bar["low"]) <= float(rng["low"])
                 if upper and lower:
@@ -1028,7 +1213,10 @@ def run_backtest_oneshot(
                     journal.append({"kind": "ambiguous", "ts": bar_ts, "epic": epic, "name": market["name"], "day_key": day_key})
                 elif upper or lower:
                     rng["status"] = "done"
-                    if (not respect_eod) or (hour_rome < eod_h):
+                    if eng._is_daily_loss_locked(epic, day_key):
+                        state["counters"]["skipped"] += 1
+                        journal.append({"kind": "skip", "ts": bar_ts, "epic": epic, "name": market["name"], "reason": "max_losses_day"})
+                    elif (not respect_eod) or (hour_rome < eod_h):
                         direction = "LONG" if upper else "SHORT"
                         side = 1 if upper else -1
                         boundary = float(rng["high"]) if upper else float(rng["low"])
@@ -1051,11 +1239,12 @@ def run_backtest_oneshot(
                         )
                         ok_risk, risk_reason = eng._can_add_direction(direction, sizing.get("margin_eur", 0.0), eq_now)
                         if sizing["ok"] and ok_ig and ok_risk:
-                            eng._open_position(
+                            entry_marker_ts = (int(rng["bar_end_ts"]) - 1) if bar_mode == "H1" else bar_ts
+                            p_obj = eng._open_position(
                                 market=market,
                                 direction=direction,
                                 size=sizing["size"],
-                                entry_ts=bar_ts,
+                                entry_ts=entry_marker_ts,
                                 entry_fill=boundary,
                                 stop_price=stop_price,
                                 target_price=target_price,
@@ -1065,32 +1254,63 @@ def run_backtest_oneshot(
                                 journal_events=journal,
                                 margin_eur=sizing["margin_eur"],
                             )
-                            continue
+                            if bar_mode == "H1":
+                                c_px = float(bar["close"])
+                                if respect_eod and is_eod_bar and ((hour_rome - int(market.get("range_start_hour_rome", 9))) % tf_h == tf_h - 1):
+                                    eng._close_position(market, p_obj, bar_ts, c_px, "time", journal, apply_cost_pct=True, fx_to_eur_override=fx_ovr)
+                                elif trail_tf == 1:
+                                    t_c0 = {"ts": bar_ts, "end_ts": bar_ts + HOUR_MS, "tf_hours": 1, "open": c_px, "high": c_px, "low": c_px, "close": c_px}
+                                    apply_trailing_bar(p_obj, t_c0, cfg, bid_live=c_px, offer_live=c_px, journal_events=journal)
+                            else:
+                                continue
                         else:
                             state["counters"]["skipped"] += 1
                             reason_skip = (not sizing["ok"] and sizing["reason"]) or (not ok_ig and ig_reason) or risk_reason
                             journal.append({"kind": "skip", "ts": bar_ts, "epic": epic, "name": market["name"], "reason": reason_skip})
-                else:
+                elif bar_mode == "AGG":
                     rng["status"] = "done"
-            elif bar_ts > rng_end_ts:
+            elif past_trig_window:
                 rng["status"] = "done"
 
-        if epic not in state["positions"] and is_hourly_range_hour(market, hour_rome):
-            cur_r = state["ranges"].get(epic)
-            if not (cur_r and cur_r.get("day_key") == day_key and int(cur_r.get("bar_ts", 0)) == bar_ts):
-                width = float(bar["high"]) - float(bar["low"])
-                state["ranges"][epic] = {
-                    "day_key": day_key,
-                    "bar_ts": bar_ts,
-                    "bar_end_ts": bar_end_ts,
-                    "tf_hours": tf_h,
-                    "high": float(bar["high"]),
-                    "low": float(bar["low"]),
-                    "range_pct": round((width / float(bar["close"])) * 100.0, 4) if float(bar["close"]) > 0 else 0.0,
-                    "status": "waiting" if width > 0 else "ambiguous",
-                    "expires_at": bar_end_ts + bar_span_ms,
-                }
-                state["counters"]["ranges"] += 1
+        if epic not in state["positions"]:
+            if bar_mode == "H1":
+                b2 = (h2_ranges_by_end.get(epic) or {}).get(bar_ts)
+                if b2 is not None:
+                    b2_day, b2_hr = rome_parts(int(b2["ts"]))
+                    if is_hourly_range_hour(market, b2_hr):
+                        width = float(b2["high"]) - float(b2["low"])
+                        b2_span = tf_h * HOUR_MS
+                        b2_end = int(b2.get("end_ts") or (int(b2["ts"]) + b2_span))
+                        state["ranges"][epic] = {
+                            "day_key": b2_day,
+                            "bar_ts": int(b2["ts"]),
+                            "bar_end_ts": b2_end,
+                            "tf_hours": tf_h,
+                            "high": float(b2["high"]),
+                            "low": float(b2["low"]),
+                            "range_pct": round((width / float(b2["close"])) * 100.0, 4) if float(b2["close"]) > 0 else 0.0,
+                            "status": "waiting" if width > 0 else "ambiguous",
+                            "expires_at": b2_end + b2_span,
+                        }
+                        state["counters"]["ranges"] += 1
+            elif is_hourly_range_hour(market, hour_rome):
+                cur_r = state["ranges"].get(epic)
+                if not (cur_r and cur_r.get("day_key") == day_key and int(cur_r.get("bar_ts", 0)) == bar_ts):
+                    bar_span_ms = tf_h * HOUR_MS
+                    bar_end_ts = int(bar.get("end_ts") or (bar_ts + bar_span_ms))
+                    width = float(bar["high"]) - float(bar["low"])
+                    state["ranges"][epic] = {
+                        "day_key": day_key,
+                        "bar_ts": bar_ts,
+                        "bar_end_ts": bar_end_ts,
+                        "tf_hours": tf_h,
+                        "high": float(bar["high"]),
+                        "low": float(bar["low"]),
+                        "range_pct": round((width / float(bar["close"])) * 100.0, 4) if float(bar["close"]) > 0 else 0.0,
+                        "status": "waiting" if width > 0 else "ambiguous",
+                        "expires_at": bar_end_ts + bar_span_ms,
+                    }
+                    state["counters"]["ranges"] += 1
 
     closed = state["closed"]
     wins = sum(1 for t in closed if float(t.get("pnl_eur", 0)) > 0)

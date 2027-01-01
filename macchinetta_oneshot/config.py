@@ -18,7 +18,7 @@ DEFAULT_ONESHOT_MARKETS = [
         "contract_size": 1.0,
         "pip_value": 1.0,
         "decimali": 1,
-        "min_size": 1.0,
+        "min_size": 0.8,
         "max_size": 0.0,
         "size_step": 0.1,
         "min_stop_dist": 5.0,
@@ -27,7 +27,7 @@ DEFAULT_ONESHOT_MARKETS = [
         "cost_pct": 0.0076,
         "timeframe_hours": 2,
         "range_start_hour_rome": 7,
-        "eod_hour_rome": 17,
+        "eod_hour_rome": 19,
         "enabled": True,
     },
     {
@@ -119,7 +119,7 @@ DEFAULT_ONESHOT_MARKETS = [
         "contract_size": 1.0,
         "pip_value": 1.0,
         "decimali": 2,
-        "min_size": 5.0,
+        "min_size": 4.0,
         "max_size": 0.0,
         "size_step": 0.1,
         "min_stop_dist": 2.0,
@@ -140,7 +140,7 @@ DEFAULT_ONESHOT_MARKETS = [
         "contract_size": 1.0,
         "pip_value": 1.0,
         "decimali": 2,
-        "min_size": 5.0,
+        "min_size": 4.0,
         "max_size": 0.0,
         "size_step": 0.1,
         "min_stop_dist": 1.0,
@@ -148,7 +148,7 @@ DEFAULT_ONESHOT_MARKETS = [
         "margin_pct": 5.0,
         "cost_pct": 0.0252,
         "timeframe_hours": 2,
-        "range_start_hour_rome": 1,
+        "range_start_hour_rome": 0,
         "eod_hour_rome": 22,
         "enabled": True,
     },
@@ -239,16 +239,16 @@ DEFAULT_ONESHOT_FX_CATALOG = [
 ]
 
 DEFAULT_ONESHOT_CONFIG = {
-    "schema_version": 11,
+    "schema_version": 12,
     "enabled": False,                # Motore spento fino ad attivazione esplicita da Dashboard
     "execution_mode": "OMBRA_SIM",   # OMBRA_SIM (zero ordini IG) | DEMO_IG (futuro, post-test)
     "capital_eur": 15000.0,
-    "compound": True,
-    "risk_per_trade_pct": 0.75,      # ~112.50 EUR su 15.000 EUR
+    "compound": False,
+    "risk_per_trade_pct": 0.80,      # ~120.00 EUR su 15.000 EUR
     "max_positions": 5,
     "max_same_direction": 3,
-    "max_margin_per_pos_pct": 35.0,  # Cap sicurezza margine IG per singola posizione (7.000 EUR su 20k)
-    "max_total_margin_pct": 70.0,    # Massimo capitale impegnato a margine complessivo (14.000 EUR su 20k)
+    "max_margin_per_pos_pct": 35.0,  # Cap sicurezza margine IG per singola posizione (5.250 EUR su 15k)
+    "max_total_margin_pct": 70.0,    # Massimo capitale impegnato a margine complessivo (10.500 EUR su 15k)
     "size_step": 0.1,
     "strategy": {
         "window_mode": "hourly",
@@ -258,6 +258,8 @@ DEFAULT_ONESHOT_CONFIG = {
         "trailing_enabled": True,    # TRAIL_0.5
         "trail_activation_r": 0.5,
         "trail_r": 0.5,
+        "trail_timeframe_hours": 1,  # Aggiorna TS a ogni chiusura H1 (dopo 1a candela)
+        "max_losses_per_day_per_market": 1,  # Freno anti-frullino: max 1 stop/giorno per strumento
         "require_min_working_dist": True,
         "respect_eod": True,
         "fresh_window_max_delay_min": 10,
@@ -379,11 +381,39 @@ def merge_oneshot_config(custom_cfg: dict = None) -> dict:
                 m["range_start_hour_rome"] = 7
                 m["eod_hour_rome"] = 17
 
+    if raw_ver < 12:
+        cfg["compound"] = False
+        cfg["risk_per_trade_pct"] = 0.80
+        cfg["strategy"]["trail_activation_r"] = 0.5
+        cfg["strategy"]["trail_r"] = 0.5
+        cfg["strategy"]["trail_timeframe_hours"] = 1
+        cfg["strategy"]["max_losses_per_day_per_market"] = 1
+        for m in cfg.get("markets", []):
+            if not isinstance(m, dict):
+                continue
+            ep = str(m.get("epic", "")).strip()
+            nm = str(m.get("name", "")).strip()
+            if ep == "IX.D.DAX.IFMM.IP" or nm == "DAX 40":
+                m["timeframe_hours"] = 2
+                m["range_start_hour_rome"] = 7
+                m["eod_hour_rome"] = 19
+                m["min_size"] = 0.8
+            elif ep == "CS.D.CFEGOLD.CEB.IP" or nm == "Spot Gold":
+                m["timeframe_hours"] = 2
+                m["range_start_hour_rome"] = 0
+                m["eod_hour_rome"] = 22
+                m["min_size"] = 4.0
+            elif ep == "IX.D.SPTRD.IEB.IP" or nm == "US 500 Cash":
+                m["timeframe_hours"] = 2
+                m["range_start_hour_rome"] = 13
+                m["eod_hour_rome"] = 22
+                m["min_size"] = 4.0
+
     for m in cfg.get("markets", []):
         if isinstance(m, dict):
             m["timeframe_hours"] = market_timeframe_hours(m)
 
-    cfg["schema_version"] = 11
+    cfg["schema_version"] = 12
     return cfg
 
 
