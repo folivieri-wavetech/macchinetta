@@ -131,7 +131,7 @@ def get_accounts():
             tutti = [c for c in tutti if c in autorizzati and c not in owner_accounts and c.upper() not in CONTI_SOLO_MANAGER]
     ordine_conti = {
         "DANY_DEMO": 0, "BONGIOLO_DEMO": 1, "FIORDOK_DEMO": 2,
-        "DANY_REALE": 3, "FIORDOK_REALE": 4,
+        "DANY_REALE": 3, "BONGIOLO_REALE": 4, "FIORDOK_REALE": 5,
     }
     tutti.sort(key=lambda c: (ordine_conti.get(c.upper(), 99), c.upper()))
     return tutti
@@ -2913,7 +2913,24 @@ else:
             )
             if conti_reali or mostra_preview_bongiolo:
                 st.markdown("<p style='font-size: 0.78rem; font-weight: 700; color: #FFD700; margin: 8px 0 4px 0; letter-spacing: 0.8px;'>🟡 CONTI REALI</p>", unsafe_allow_html=True)
+                preview_rendered = False
+
+                def _render_preview_bongiolo():
+                    cap_bp = formatta_eur(4123.34)
+                    dur_sec_bp = max(0, int(time.time()) % 86400)
+                    dur_bp_str = f"{dur_sec_bp // 3600}h {(dur_sec_bp % 3600) // 60}m"
+                    label_bongiolo_prev = (
+                        f"🟡 BONGIOLO :orange[{cap_bp} €]\n\n"
+                        f"🟢 Connesso: {dur_bp_str} :gray[0,00 €]\n\n"
+                        f"⚪ Disp : :green[{cap_bp} €] :gray[0,00 €]"
+                    )
+                    if st.button(label_bongiolo_prev, key="side_acc_BONGIOLO_REALE_PREVIEW", type="secondary", width="stretch"):
+                        st.toast(f"🟡 Conto reale BONGIOLO ({cap_bp} €) — anteprima dimostrativa.", icon="ℹ️")
+
                 for cr in conti_reali:
+                    if mostra_preview_bongiolo and not preview_rendered and cr.upper() == "FIORDOK_REALE":
+                        _render_preview_bongiolo()
+                        preview_rendered = True
                     nome_cr_clean = cr.replace("_REALE", "")
                     st_cr = leggi_stato_sistema(cr)
                     cap_cr = formatta_eur(st_cr.get('saldo', '0'))
@@ -2925,21 +2942,12 @@ else:
                     salute = get_stato_salute(cr)
                     salute_str = f" {salute}" if salute else ""
                     label_cr = f"🟡 {nome_cr_clean} :orange[{cap_cr} €]\n\n{tempo_conn}{salute_str} {dd_cr}\n\n{disp_cr} {marg_cr}"
-                    if st.button(label_cr, key=f"side_acc_{cr}", type="primary" if is_sel else "secondary", use_container_width=True):
+                    if st.button(label_cr, key=f"side_acc_{cr}", type="primary" if is_sel else "secondary", width="stretch"):
                         st.session_state.conto_selezionato = cr
                         st.session_state.vista_sidebar = "CONTO"
                         st.rerun()
-                if mostra_preview_bongiolo:
-                    cap_bp = formatta_eur(3278.0)
-                    dur_sec_bp = max(0, int(time.time()) % 86400)
-                    dur_bp_str = f"{dur_sec_bp // 3600}h {(dur_sec_bp % 3600) // 60}m"
-                    label_bongiolo_prev = (
-                        f"🟡 BONGIOLO :orange[{cap_bp} €]\n\n"
-                        f"🟢 Connesso: {dur_bp_str} :gray[0,00 €]\n\n"
-                        f"⚪ Disp : :green[{cap_bp} €] :gray[0,00 €]"
-                    )
-                    if st.button(label_bongiolo_prev, key="side_acc_BONGIOLO_REALE_PREVIEW", type="secondary", use_container_width=True):
-                        st.toast("🟡 Conto reale BONGIOLO (3.278,00 €) — anteprima dimostrativa.", icon="ℹ️")
+                if mostra_preview_bongiolo and not preview_rendered:
+                    _render_preview_bongiolo()
                             
         renderizza_sidebar_conti()
 
