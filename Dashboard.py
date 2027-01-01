@@ -2,6 +2,7 @@ import sys
 sys.path.append("/data/libs")
 import streamlit as st
 import streamlit.components.v1 as components
+import html
 import json
 import os
 import uuid
@@ -2797,8 +2798,16 @@ else:
     mostra_tipo = is_operativo
 
     with st.sidebar:
-        cur_r = ruolo
-        st.markdown(f"### 👤 Utente: {st.session_state.user} (`{cur_r}`)")
+        cur_r = html.escape(str(ruolo or ""))
+        cur_u = html.escape(str(st.session_state.user or ""))
+        st.markdown(
+            f"<div style='font-size: 0.86rem; font-weight: 700; white-space: nowrap; overflow: hidden; "
+            f"text-overflow: ellipsis; margin: 0 0 6px 0; line-height: 1.3;'>"
+            f"👤 Utente: {cur_u} "
+            f"<code style='font-size: 0.76rem; padding: 1px 5px; border-radius: 4px;'>{cur_r}</code>"
+            f"</div>",
+            unsafe_allow_html=True,
+        )
         
         conti_reali = [c for c in conti_disponibili if "_REALE" in c.upper()]
         conti_demo = [c for c in conti_disponibili if "_REALE" not in c.upper()]
