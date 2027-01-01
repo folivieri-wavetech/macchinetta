@@ -2942,12 +2942,6 @@ else:
                         st.toast("🟡 Conto reale BONGIOLO (3.278,00 €) — anteprima dimostrativa.", icon="ℹ️")
                             
         renderizza_sidebar_conti()
-                        
-        st.markdown("<div style='margin-bottom: 10px;'></div>", unsafe_allow_html=True)
-        if st.button("🚪 Logout", key="btn_logout_side", use_container_width=True):
-            st.session_state.logged_in = False
-            st.session_state.pop("nascondi_fiordok_reale", None)
-            st.rerun()
 
         # Pulsante RADAR TREND posizionato stabilmente fuori da ogni fragment temporizzato
         st.markdown("""
@@ -3063,6 +3057,12 @@ else:
             )
 
         renderizza_sidebar_possibili_entrate()
+
+        st.markdown("<div style='margin-top: 14px;'></div>", unsafe_allow_html=True)
+        if st.button("🚪 Logout", key="btn_logout_side", width="stretch"):
+            st.session_state.logged_in = False
+            st.session_state.pop("nascondi_fiordok_reale", None)
+            st.rerun()
 
     ruolo = st.session_state.get("ruolo", "VIEWER")
     is_manager = (ruolo in ["MANAGER", "REGISTA"])
