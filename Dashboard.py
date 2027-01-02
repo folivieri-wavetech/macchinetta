@@ -2932,7 +2932,7 @@ else:
                 preview_rendered = False
 
                 def _render_preview_bongiolo():
-                    cap_bp = formatta_eur(4123.34)
+                    cap_bp = formatta_eur(4823.44)
                     dur_sec_bp = max(0, int(time.time()) % 86400)
                     dur_bp_str = f"{dur_sec_bp // 3600}h {(dur_sec_bp % 3600) // 60}m"
                     label_bongiolo_prev = (
