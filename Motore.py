@@ -6,7 +6,7 @@ import threading
 import requests
 import traceback
 import datetime
-from ig_request_manager import ig_api_request, rate_limiter
+from ig_request_manager import ig_api_request
 try:
     from Sistema.fuso_orario import TZ_ITALIA, now_it
 except ImportError:
@@ -30,7 +30,7 @@ except ImportError:
     winsound = None
 from dotenv import dotenv_values
 import io
-from trend_deals_manager import get_tutti_deal_trend_account, is_deal_trend
+from trend_deals_manager import get_tutti_deal_trend_account
 try:
     from oneshot_deals_manager import (
         filtra_ordini_esclusi_oneshot,
@@ -1415,11 +1415,6 @@ def esegui_motore():
                     if param.get("tipo_strategia", "RANGE") == "TREND":
                         continue
 
-                        
-                    # Se lo strumento è in modalità TREND, il motore Range non deve interferire
-                    if param.get("tipo_strategia") == "TREND":
-                        continue
-                        
                     epic = CONFIG_STRUMENTI.get(nome, {}).get("epic")
                     c = CONFIG_STRUMENTI.get(nome)
                     

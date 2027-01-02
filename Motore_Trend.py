@@ -7,7 +7,6 @@ import requests
 import traceback
 import datetime
 from ig_request_manager import ig_api_request, rate_limiter
-from datetime import timedelta
 import sys
 import socket
 import hashlib
@@ -33,7 +32,7 @@ from macchinetta_trend.core_engine import (
     calcola_parametri_stop_tf,
     valuta_trigger_trend,
 )
-from macchinetta_trend.position_manager import PositionManager, Position
+from macchinetta_trend.position_manager import Position
 from macchinetta_trend.ombra_manager import (
     carica_ombra,
     salva_ombra,
@@ -44,7 +43,6 @@ from trend_deals_manager import (
     registra_deal_trend,
     rimuovi_deal_trend,
     carica_deal_trend,
-    is_deal_trend,
     get_tutti_deal_trend_account,
     sincronizza_deal_trend_con_ig
 )
@@ -3703,7 +3701,8 @@ def esegui_ciclo_trend():
         # -------------------------------------------------------------
         if in_rollover:
             if dati.get("needs_manual_start", False):
-                msg_blocco = "🛑 Avvio Trend ANNULLATO: richiesta pervenuta durante la Pausa Rollover (22:45 - 00:15). Operatività a mercato congelata per tutela spread IG. Riprova alle 00:15."
+                finestra_ro = "21:58 - 00:15" if now_it().weekday() == 6 else "22:45 - 00:15"
+                msg_blocco = f"🛑 Avvio Trend ANNULLATO: richiesta pervenuta durante la Pausa Rollover ({finestra_ro}). Operatività a mercato congelata per tutela spread IG. Riprova alle 00:15."
                 print_log(nome, msg_blocco)
                 invia_notifica("🛑 AVVIO RESPINTO (ROLLOVER)", f"[{nome}] {msg_blocco}", "alert")
                 engine.reset()

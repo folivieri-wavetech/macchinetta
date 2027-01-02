@@ -1,5 +1,4 @@
 from collections import deque
-import copy
 import datetime
 import hashlib
 import io
@@ -24,7 +23,6 @@ from macchinetta_oneshot import (
     OneShotEngine,
     OneShotIgLiveBroker,
     append_oneshot_journal,
-    azzera_oneshot_state,
     carica_candele_daily_per_oneshot,
     carica_candele_oneshot,
     carica_oneshot_state,
@@ -459,7 +457,7 @@ class OneShotRunner:
 
         oneshot_deals = get_tutti_deal_oneshot_account(self.conto_dir)
         ext_epics = set()
-        for pos in data.get("posizioni_totali") or []:
+        for pos in (data.get("posizioni_totali") or data.get("posizioni") or []):
             if not isinstance(pos, dict):
                 continue
             ep = pos.get("market", {}).get("epic")
@@ -634,7 +632,6 @@ class OneShotRunner:
                 nm = ev.get("name") or market_map.get(ev.get("epic", ""), {}).get("name", ev.get("epic", ""))
                 self.log(f"[{kind.upper()}] {nm} dir={ev.get('direction', '-')} motivo={ev.get('reason') or ev.get('exit_reason') or ev.get('boundary') or '-'}")
                 self._notify_live_event(ev, nm, market_map)
-        return mutated
         return mutated
 
     def _assemble_tf_bar_on_h1_close(self, epic: str, mkt: dict, bar_h1: dict) -> dict | None:

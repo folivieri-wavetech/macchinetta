@@ -5,7 +5,7 @@ param (
 Write-Host "==========================================" -ForegroundColor Cyan
 Write-Host "1. VERIFICA SINTASSI PYTHON" -ForegroundColor Cyan
 Write-Host "==========================================" -ForegroundColor Cyan
-python -m py_compile Dashboard.py Motore.py Motore_Trend.py Motore_OneShot.py trend_trades_manager.py trend_deals_manager.py oneshot_deals_manager.py oneshot_tab.py goldfinger_tab.py goldfinger_engine.py goldrush_tab.py goldrush_engine.py goldrush_fx_tab.py goldrush_fx_engine.py modulo_chirurgico_dany_reale.py xtrader.py macchinetta_oneshot\__init__.py macchinetta_oneshot\config.py macchinetta_oneshot\state.py macchinetta_oneshot\orb_engine.py macchinetta_oneshot\ig_stream.py
+python -m py_compile Dashboard.py Motore.py Motore_Trend.py Motore_OneShot.py trend_trades_manager.py trend_deals_manager.py oneshot_deals_manager.py oneshot_tab.py goldfinger_tab.py goldfinger_engine.py goldrush_tab.py goldrush_engine.py goldrush_fx_tab.py goldrush_fx_engine.py modulo_chirurgico_dany_reale.py xtrader.py macchinetta_oneshot\__init__.py macchinetta_oneshot\config.py macchinetta_oneshot\state.py macchinetta_oneshot\orb_engine.py macchinetta_oneshot\ig_stream.py macchinetta_oneshot\ig_live.py
 if ($LASTEXITCODE -ne 0) {
     Write-Host "Errore di sintassi Python. Sincronizzazione interrotta." -ForegroundColor Red
     exit 1

@@ -14,7 +14,6 @@ from macchinetta_oneshot import (
     carica_candele_daily_per_oneshot,
     carica_oneshot_state,
     compute_proportional_min_size,
-    equity_eur,
     eur_per_price_unit,
     get_default_oneshot_config,
     is_hourly_range_hour,
@@ -25,7 +24,6 @@ from macchinetta_oneshot import (
     run_backtest_oneshot,
     run_backtest_oneshot_daily,
     salva_oneshot_state,
-    sync_markets_min_size_for_capital,
     total_open_margin,
 )
 

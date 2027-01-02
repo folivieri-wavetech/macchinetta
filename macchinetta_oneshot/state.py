@@ -417,6 +417,26 @@ def _rome_day_and_hour(ts_ms: float) -> tuple[str, int, int]:
     return dt.strftime("%Y-%m-%d"), dt.hour, dt.weekday()
 
 
+def _carica_candele_oneshot_con_sibling_demo(conto: str, nome: str, timeframe: str = "HOUR") -> list[dict]:
+    """Carica candele locali OneShot integrando eventuali conti Demo fratelli nello stesso workspace (0 API IG)."""
+    curr_dir = os.path.abspath(conto) if conto else os.path.abspath(os.getcwd())
+    parent_dir = os.path.dirname(curr_dir)
+    merged: dict[int, dict] = {}
+    for sib in ("BONGIOLO_DEMO", "DANY_DEMO", "FIORDOK_DEMO"):
+        sib_dir = os.path.join(parent_dir, sib)
+        if not os.path.isdir(sib_dir) or os.path.normcase(os.path.abspath(sib_dir)) == os.path.normcase(curr_dir):
+            continue
+        for rc in (carica_candele_oneshot(sib_dir, nome, timeframe) or []):
+            bar = _parse_candle_entry(rc)
+            if bar:
+                merged[bar["ts"]] = bar
+    for rc in (carica_candele_oneshot(conto, nome, timeframe) or []):
+        bar = _parse_candle_entry(rc)
+        if bar:
+            merged[bar["ts"]] = bar
+    return [merged[k] for k in sorted(merged.keys())]
+
+
 def carica_candele_daily_per_oneshot(conto: str, nome_strumento: str) -> tuple[list[dict], str]:
     """Costruisce/carica barre Daily Europe/Rome (solo feriali) senza chiamate API IG /prices.
 
@@ -501,13 +521,13 @@ def carica_candele_daily_per_oneshot(conto: str, nome_strumento: str) -> tuple[l
         sources_used.append(src_h1)
         _aggregate_h1_into_day_bars(h1_raw)
 
-    # 3) Precedenza alle candele H1 accumulate localmente sul conto corrente
-    live_h1 = carica_candele_oneshot(conto, nome_strumento, timeframe="HOUR")
+    # 3) Precedenza alle candele H1 accumulate localmente (inclusi eventuali conti Demo fratelli)
+    live_h1 = _carica_candele_oneshot_con_sibling_demo(conto, nome_strumento, timeframe="HOUR")
     if live_h1:
         _aggregate_h1_into_day_bars(live_h1)
 
     # 4) Massima priorita' ai giorni salvati esplicitamente da OneShot Live Tracker (se completi)
-    live_day = carica_candele_oneshot(conto, nome_strumento, timeframe="DAY")
+    live_day = _carica_candele_oneshot_con_sibling_demo(conto, nome_strumento, timeframe="DAY")
     if live_day:
         sources_used.append(f"OneShot DAY ({len(live_day)})")
         for b in live_day:
@@ -540,8 +560,11 @@ def get_today_open_from_hour_cache(conto: str, nome_strumento: str, today_key: s
     """Recupera l'Open odierno (00:00 Europe/Rome o prima barra disponibile) dalle candele H1 locali."""
     if not today_key:
         return None
-    candidates: list[dict] = []
-    candidates.extend(carica_candele_oneshot(conto, nome_strumento, timeframe="HOUR") or [])
+    candidates: list[dict] = list(carica_candele_oneshot(conto, nome_strumento, timeframe="HOUR") or [])
+    if not any(_rome_day_and_hour(b["ts"])[0] == today_key for b in candidates if isinstance(b, dict) and b.get("ts")):
+        sib_h1 = _carica_candele_oneshot_con_sibling_demo(conto, nome_strumento, timeframe="HOUR")
+        if sib_h1:
+            candidates = sib_h1
     if not candidates:
         h1_bt, _ = carica_candele_backtest_oneshot(conto, nome_strumento, timeframe="HOUR")
         candidates.extend(h1_bt or [])
