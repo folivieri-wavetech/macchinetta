@@ -449,10 +449,12 @@ def carica_candele_daily_per_oneshot(conto: str, nome_strumento: str) -> tuple[l
             else:
                 dk, _, wk = _rome_day_and_hour(b["ts"])
                 ts_day = int(b["ts"])
-            if wk >= 5:
+            if wk >= 5 or dk.endswith("-12-25") or dk.endswith("-01-01"):
                 continue
             hi = float(b["high"])
             lo = float(b["low"])
+            if hi <= lo:
+                continue
             day_bars[dk] = {
                 "ts": ts_day,
                 "day_key": dk,
@@ -475,11 +477,13 @@ def carica_candele_daily_per_oneshot(conto: str, nome_strumento: str) -> tuple[l
                 continue
             by_day.setdefault(dk, []).append(b)
         for dk, hbs in by_day.items():
-            if len(hbs) < 4:
+            if len(hbs) < 4 or dk.endswith("-12-25") or dk.endswith("-01-01"):
                 continue
             hbs.sort(key=lambda x: x["ts"])
             hi = max(float(x["high"]) for x in hbs)
             lo = min(float(x["low"]) for x in hbs)
+            if hi <= lo:
+                continue
             dt_0 = datetime.datetime.fromtimestamp(float(hbs[0]["ts"]) / 1000.0, tz=_TZ_ROME)
             ts_day = int(datetime.datetime(dt_0.year, dt_0.month, dt_0.day, 0, 0, tzinfo=_TZ_ROME).timestamp() * 1000)
             day_bars[dk] = {
@@ -511,10 +515,12 @@ def carica_candele_daily_per_oneshot(conto: str, nome_strumento: str) -> tuple[l
                 dk, _, wk = _rome_day_and_hour(b["ts"])
             except Exception:
                 continue
-            if wk >= 5:
+            if wk >= 5 or dk.endswith("-12-25") or dk.endswith("-01-01"):
                 continue
             hi = float(b["high"])
             lo = float(b["low"])
+            if hi <= lo:
+                continue
             day_bars[dk] = {
                 "ts": int(b["ts"]),
                 "day_key": dk,

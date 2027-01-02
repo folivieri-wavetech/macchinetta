@@ -1366,13 +1366,19 @@ def salva_hull_trend_motore(nome, hull_info):
             except Exception:
                 pass
 
+def is_giorno_festivo_chiuso(dt_o_date) -> bool:
+    """Ritorna True nei giorni festivi di chiusura totale mercati (Natale 25/12 e Capodanno 01/01)."""
+    if dt_o_date is None:
+        return False
+    return (dt_o_date.month == 12 and dt_o_date.day == 25) or (dt_o_date.month == 1 and dt_o_date.day == 1)
+
+
 def garantisce_candele_venerdi_chiuse(prezzi_live=None):
     """
     Safeguard per il fine settimana:
     Se siamo nel weekend (venerdì dalle 23:00 in poi, sabato, o domenica prima della riapertura 21:58),
     verifica che per tutti gli strumenti le candele H4 (21:00) e D1 di venerdì siano chiuse e salvate.
-    Se mancanti o non aggiornate al close delle 23:00, le consolida all'istante
-    dalle candele H1 del venerdì e aggiorna i file locali.
+    Se il venerdì era festivo chiuso (Natale/Capodanno), viene trattato come un sabato (nessuna candela generata).
     """
     global LAST_SAFEGUARD_FRIDAY
     ora = now_it()
@@ -1388,6 +1394,8 @@ def garantisce_candele_venerdi_chiuse(prezzi_live=None):
 
     days_back = 0 if wd == 4 else (1 if wd == 5 else 2)
     dt_venerdi = (ora - datetime.timedelta(days=days_back)).date()
+    if is_giorno_festivo_chiuso(dt_venerdi):
+        return
     str_venerdi = dt_venerdi.strftime("%Y/%m/%d")
 
     for nome in CONFIG_STRUMENTI:
@@ -1584,7 +1592,7 @@ def aggiorna_candele_live_globale(prezzi_live, prezzi_bid_ask=None):
     min_tot = now_t.hour * 60 + now_t.minute
     candele_chiuse = {}
     is_venerdi_23 = (now_t.weekday() == 4 and now_t.hour == 23)
-    is_festivo_chiuso = (now_t.month == 12 and now_t.day == 25) or (now_t.month == 1 and now_t.day == 1)
+    is_festivo_chiuso = is_giorno_festivo_chiuso(now_t)
     
     for nome, cfg in CONFIG_STRUMENTI.items():
         live_px = prezzi_live.get(nome)
@@ -1693,7 +1701,15 @@ def aggiorna_candele_live_globale(prezzi_live, prezzi_bid_ask=None):
             elif tracker["snap"] != curr_snap:
                 # Candela conclusa al passaggio del boundary!
                 closed_snap = tracker["snap"]
-                
+
+                # Evita di salvare candele di giorni festivi (25/12, 01/01) o barre completamente piatte chiuse durante mercato fermo
+                is_closed_snap_festivo = ("/12/25 " in str(closed_snap) or "/01/01 " in str(closed_snap))
+                is_tracker_flat = float(tracker.get("high", 0.0) or 0.0) <= float(tracker.get("low", 0.0) or 0.0)
+                if is_closed_snap_festivo or (is_mkt_closed and is_tracker_flat):
+                    LIVE_OHLC_TRACKER.pop((nome, tf), None)
+                    salva_live_tracker()
+                    continue
+
                 # REGOLA COMEX: Spot Gold non ha candela H1 alle 23:00
                 # Scarta la candela fake e reimposta il tracker sulla nuova candela (es. 00:00)
                 if tf == "HOUR" and nome in ("Spot Gold",) and " 23:00:00" in closed_snap and not is_venerdi_23:

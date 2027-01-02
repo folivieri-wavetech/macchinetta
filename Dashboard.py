@@ -2242,6 +2242,10 @@ def carica_candele_locali_dash(conto, nome, tf, px_live=None):
                     if len(d) >= 55 and is_valid_candele_dash(d, tf):
                         if tf == "HOUR" and nome in ("Spot Gold",):
                             d = [c for c in d if " 23:00:00" not in c.get("snapshotTime", "")]
+                        d = [
+                            c for c in d
+                            if not ("/01/01 " in str(c.get("snapshotTime", "")) or "/12/25 " in str(c.get("snapshotTime", "")))
+                        ]
                         if px_live and isinstance(px_live, (int, float)):
                             return allinea_candele_live_dash(d, nome, tf, px_live)
                         return d

@@ -101,14 +101,22 @@ def is_rollover_oneshot(now_ms: int) -> bool:
     return False
 
 
+def is_holiday_oneshot(now_ms: int) -> bool:
+    """True nei giorni festivi di chiusura totale mercati (Natale 25/12 e Capodanno 01/01)."""
+    dt = _rome_dt(now_ms)
+    return (dt.month == 12 and dt.day == 25) or (dt.month == 1 and dt.day == 1)
+
+
 def is_market_paused_oneshot(now_ms: int) -> bool:
-    """True quando OneShot è in pausa Weekend o Rollover (nessuna acquisizione fino alle 00:02)."""
-    return is_weekend_oneshot(now_ms) or is_rollover_oneshot(now_ms)
+    """True quando OneShot è in pausa Weekend, Festivo (25/12, 01/01) o Rollover."""
+    return is_weekend_oneshot(now_ms) or is_holiday_oneshot(now_ms) or is_rollover_oneshot(now_ms)
 
 
 def is_paused_candle_start(bar_ts_ms: int) -> bool:
-    """True per candele H1 il cui inizio cade nel weekend, di Domenica (inclusa apertura 22-23) o >= 22:45."""
+    """True per candele H1 il cui inizio cade nel weekend, in festivo (25/12, 01/01), Domenica o >= 22:45."""
     dt = _rome_dt(bar_ts_ms)
+    if (dt.month == 12 and dt.day == 25) or (dt.month == 1 and dt.day == 1):
+        return True
     wd = dt.weekday()
     if wd in (5, 6):
         return True
@@ -1071,7 +1079,7 @@ class OneShotRunner:
         day_rolled = self.engine.roll_day_if_needed(rome_parts(now_ms)[0])
 
         if is_market_paused_oneshot(now_ms):
-            pause_lbl = "PAUSA_ROLLOVER" if is_rollover_oneshot(now_ms) else "PAUSA_WEEKEND"
+            pause_lbl = "PAUSA_FESTIVO" if is_holiday_oneshot(now_ms) else ("PAUSA_ROLLOVER" if is_rollover_oneshot(now_ms) else "PAUSA_WEEKEND")
             entered_pause = self._stream_status != pause_lbl
             self._stop_stream()
             self._stream_queue.clear()
