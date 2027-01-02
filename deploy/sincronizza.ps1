@@ -1,4 +1,4 @@
-param (
+﻿param (
     [string]$MessaggioCommit = "Aggiornamento codice e sincronizzazione server"
 )
 
@@ -137,7 +137,7 @@ kb = os.path.getsize(zip_path) / 1024.0
 print(f"Pacchetto sync pronto: {len(to_pack)} file ({kb:.1f} KB compressi)")
 '@
     $packB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($packPy))
-    python -c "import base64, sys; exec(base64.b64decode(sys.argv[1]).decode('utf-8'))" "$packB64" "$bundleRel"
+    python -c "import base64, sys; exec(base64.b64decode('$packB64').decode('utf-8'))" "$bundleRel"
     if ($LASTEXITCODE -ne 0) {
         Write-Host "Errore nella creazione del pacchetto ZIP locale. Sincronizzazione interrotta." -ForegroundColor Red
         exit 1
