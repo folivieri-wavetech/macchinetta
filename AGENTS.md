@@ -88,16 +88,18 @@ Alla ricezione di questo comando, devo:
 
 ---
 
-## 📶 8. Promemoria Locale PC: "Cosa devo fare con USB-WIFI?"
-Se l'utente chiede **"Cosa devo fare con USB-WIFI?"** (o segnala nuove cadute Wi-Fi su questo PC Windows):
-- **Contesto hardware noto:** **`TP-Link Wireless USB Adapter`** (`USB\VID_2357&PID_012E`, Realtek `RTL8812BU`), collegata su hub USB esterno con **Spot Sky** vicino (senza cavo Ethernet).
-- **Procedura di verifica e ripristino rapido da comunicargli subito (e controllare in sola lettura via PowerShell `Get-NetAdapter`, `Get-NetAdapterAdvancedProperty`, log `Microsoft-Windows-WLAN-AutoConfig/Operational`, `ping 192.168.0.1`):**
-  1. **Gestione dispositivi -> Schede di rete -> `TP-Link Wireless USB Adapter` -> Avanzate -> `Wireless Mode`:**
-     - Assicurarsi che **NON** sia tornata su `IEEE 802.11b/g/n` (solo 2.4 GHz, `130 Mbps`, drop `ID 8003/11004` sul router lontano).
-     - Deve stare su **`Auto`** (in modo da agganciare in **`802.11ac` / 5 GHz** sullo Spot Sky vicino, `~520 Mbps`, ping `1-2 ms`); se da `Auto` dovesse ricadere in 2.4 GHz, impostare direttamente **`IEEE 802.11a/n/ac`** (esclusivo 5 GHz) oppure eseguire da PowerShell Amministratore:
-       `Set-NetAdapterAdvancedProperty -Name "Wi-Fi" -DisplayName "Wireless Mode" -DisplayValue "IEEE 802.11a/n/ac"`
-  2. **Dopo eventuali aggiornamenti automatici Windows Update del driver (`Kernel-PnP` `Event 442`):** ricontrollare `Wireless Mode` (Windows Update può azzerare le impostazioni) o valutare **`Ripristina driver`** nella scheda Driver.
-  3. **Spot Sky e Hub USB:** staccare e riattaccare per 10 secondi lo **Spot Sky** vicino se si impalla il ponte, ed evitare altri dispositivi energivori sulla stessa multipla USB della chiavetta (verificando anche che *Sospensione selettiva USB* resti **Disabilitata**).
+## 📶 8. Promemoria Locale PC: "Cosa devo fare con USB-WIFI?" (Topologia & Piste Escluse)
+Se l'utente chiede **"Cosa devo fare con USB-WIFI?"** o segnala nuove cadute Wi-Fi su questo PC Windows:
+- **Topologia fisica fissa (NON modificabile — NON proporre cavi Ethernet, scheda interna o controllo porte posteriori dietro la scrivania):**
+  - **Router Sky WiFi** lontano + **2° Hotspot Sky intermedio** -> (porta aperta + muro) -> **1° Hotspot Sky** -> **`20 cm`** -> **`TP-Link Wireless USB Adapter`** (`USB\VID_2357&PID_012E`, Realtek `RTL8812BU`) collegata su **prolunga USB** del PC sotto scrivania (vista dal sistema su hub `USB\VID_05E3&PID_0610` `Genesys Logic USB2.1 Hub` condiviso con HID `USB\VID_2B89&PID_0043`).
+- **Fatti acquisiti e piste GIÀ ESCLUSE (DIVIETO DI RIPROPORLE):**
+  1. **NO band-steering (`Auto` vs `5 GHz`):** forzare `IEEE 802.11a/n/ac` (solo `5 GHz`) è già stato provato e **cadeva uguale** (lasciare `Auto`).
+  2. **NO ponte Sky / router:** durante il blocco del PC, gli altri dispositivi in casa (es. telefono sullo stesso Wi-Fi) **continuano a funzionare** -> il problema è **100% lato chiavetta TP-Link / USB / driver su questo PC** (NON serve riavviare lo Spot Sky quando cade solo il PC).
+  3. **NO risparmio energetico Windows:** `Sospensione selettiva USB` già `Disabilitata`, `Modalità risparmio energia` wireless già su `Prestazioni massime` (`0x0`), `PnPCapabilities = 24`.
+- **Stato driver & azioni utili / ripristino rapido (controlli sola lettura: `Get-NetAdapter`, `Get-WinEvent` su `WLAN-AutoConfig/Operational` `ID 8003/4003/11004`):**
+  1. **Sblocco immediato al volo:** staccare e reinserire fisicamente la chiavetta TP-Link dalla prolunga USB.
+  2. **Pista driver ancora aperta (stato aggiornato al `02/01/2027`):** il precedente driver `Realtek 1030.52.1216.2025` (`09/01/2026`, `oem3.inf`) generava frequenti **`ID 8003` ("Rete disconnessa dal driver")** / **`ID 4003`** (e blocchi da `80s` in rimozione dispositivo). Il **`02/01/2027`** è stato ripristinato il driver ufficiale **`TP-Link Technologies 1030.52.1105.2025` (`08/12/2025`, `oem25.inf`)**, bloccati gli aggiornamenti automatici driver di Windows Update (`ExcludeWUDriversInQualityUpdate = 1`), e `sincronizza.ps1` ora usa 1 unico `.zip` invece di `~45` `kubectl cp`. Se ricompaiono `ID 8003` con il driver `TP-Link 1030.52.1105.2025`, valutare **`Realtek 1030.44.1001.2024` (`oem27.inf`)**.
+  3. **Nota fisica prolunga/vicinanza:** se mai persistessero cadute anche cambiando driver, verificare che il problema non dipenda dall'hub USB `Genesys` / prolunga USB stessa o dalla saturazione da vicinanza estrema (`20 cm` dallo Spot Sky).
 
 ---
 

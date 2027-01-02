@@ -74,82 +74,129 @@ if (-not $POD_DASH) {
 }
 Write-Host "Trovato pod Dashboard: $POD_DASH" -ForegroundColor Yellow
 
+$bundleRel = ".tmp_macchinetta_sync.zip"
 Push-Location $ROOT
 try {
-    & $KUBECTL --kubeconfig=$KUBECONFIG cp Dashboard.py "macchinetta/${POD_DASH}:/data/Dashboard.py"
-    & $KUBECTL --kubeconfig=$KUBECONFIG cp Motore.py "macchinetta/${POD_DASH}:/data/Motore.py"
-    & $KUBECTL --kubeconfig=$KUBECONFIG cp Motore_Trend.py "macchinetta/${POD_DASH}:/data/Motore_Trend.py"
-    if (Test-Path "Motore_OneShot.py") {
-        & $KUBECTL --kubeconfig=$KUBECONFIG cp Motore_OneShot.py "macchinetta/${POD_DASH}:/data/Motore_OneShot.py"
+    $packPy = @'
+import json, os, sys, zipfile
+
+zip_path = sys.argv[1]
+required_files = [
+    "Dashboard.py",
+    "Motore.py",
+    "Motore_Trend.py",
+    "trend_trades_manager.py",
+    "trend_deals_manager.py",
+    "ig_request_manager.py",
+]
+optional_files = [
+    "Motore_OneShot.py",
+    "modulo_chirurgico_dany_reale.py",
+    "goldfinger_engine.py",
+    "goldfinger_tab.py",
+    "goldrush_engine.py",
+    "goldrush_tab.py",
+    "goldrush_fx_engine.py",
+    "goldrush_fx_tab.py",
+    "xtrader.py",
+    "XTrader.xlsx",
+    "oneshot_deals_manager.py",
+    "oneshot_tab.py",
+    "hull_trend.json",
+    "DANY_REALE/.env",
+    "FIORDOK_REALE/.env",
+]
+folder_dirs = ["macchinetta_oneshot", "macchinetta_trend", "Sistema"]
+
+to_pack = []
+for f in required_files:
+    if not os.path.isfile(f):
+        raise FileNotFoundError(f"File obbligatorio mancante: {f}")
+    to_pack.append((f, f))
+for f in optional_files:
+    if os.path.isfile(f):
+        to_pack.append((f, f))
+for d in folder_dirs:
+    if os.path.isdir(d):
+        for name in sorted(os.listdir(d)):
+            fp = os.path.join(d, name)
+            if os.path.isfile(fp):
+                to_pack.append((fp, f"{d}/{name}"))
+
+with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+    for src, arc in to_pack:
+        zf.write(src, arcname=arc)
+    zf.writestr("_sync_manifest.json", json.dumps([arc for _, arc in to_pack], indent=2))
+
+with zipfile.ZipFile(zip_path, "r") as zf:
+    bad = zf.testzip()
+    if bad is not None:
+        raise RuntimeError(f"Archivio ZIP corrotto su: {bad}")
+
+kb = os.path.getsize(zip_path) / 1024.0
+print(f"Pacchetto sync pronto: {len(to_pack)} file ({kb:.1f} KB compressi)")
+'@
+    $packB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($packPy))
+    python -c "import base64, sys; exec(base64.b64decode(sys.argv[1]).decode('utf-8'))" "$packB64" "$bundleRel"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "Errore nella creazione del pacchetto ZIP locale. Sincronizzazione interrotta." -ForegroundColor Red
+        exit 1
     }
-    & $KUBECTL --kubeconfig=$KUBECONFIG cp trend_trades_manager.py "macchinetta/${POD_DASH}:/data/trend_trades_manager.py"
-    & $KUBECTL --kubeconfig=$KUBECONFIG cp trend_deals_manager.py "macchinetta/${POD_DASH}:/data/trend_deals_manager.py"
-    & $KUBECTL --kubeconfig=$KUBECONFIG cp ig_request_manager.py "macchinetta/${POD_DASH}:/data/ig_request_manager.py"
-    if (Test-Path "modulo_chirurgico_dany_reale.py") {
-        & $KUBECTL --kubeconfig=$KUBECONFIG cp modulo_chirurgico_dany_reale.py "macchinetta/${POD_DASH}:/data/modulo_chirurgico_dany_reale.py"
+
+    & $KUBECTL --kubeconfig=$KUBECONFIG cp "$bundleRel" "macchinetta/${POD_DASH}:/tmp/macchinetta_sync.zip"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "Errore durante il trasferimento del pacchetto su Kubernetes. Nessun file modificato su /data." -ForegroundColor Red
+        exit 1
     }
-    if (Test-Path "goldfinger_engine.py") {
-        & $KUBECTL --kubeconfig=$KUBECONFIG cp goldfinger_engine.py "macchinetta/${POD_DASH}:/data/goldfinger_engine.py"
-    }
-    if (Test-Path "goldfinger_tab.py") {
-        & $KUBECTL --kubeconfig=$KUBECONFIG cp goldfinger_tab.py "macchinetta/${POD_DASH}:/data/goldfinger_tab.py"
-    }
-    if (Test-Path "goldrush_engine.py") {
-        & $KUBECTL --kubeconfig=$KUBECONFIG cp goldrush_engine.py "macchinetta/${POD_DASH}:/data/goldrush_engine.py"
-    }
-    if (Test-Path "goldrush_tab.py") {
-        & $KUBECTL --kubeconfig=$KUBECONFIG cp goldrush_tab.py "macchinetta/${POD_DASH}:/data/goldrush_tab.py"
-    }
-    if (Test-Path "goldrush_fx_engine.py") {
-        & $KUBECTL --kubeconfig=$KUBECONFIG cp goldrush_fx_engine.py "macchinetta/${POD_DASH}:/data/goldrush_fx_engine.py"
-    }
-    if (Test-Path "goldrush_fx_tab.py") {
-        & $KUBECTL --kubeconfig=$KUBECONFIG cp goldrush_fx_tab.py "macchinetta/${POD_DASH}:/data/goldrush_fx_tab.py"
-    }
-    & $KUBECTL --kubeconfig=$KUBECONFIG exec -n macchinetta $POD_DASH -- sh -c "mkdir -p /data/Archivio_Hyper /data/FIORDOK_REALE && mv /data/hyper_*.py /data/Archivio_Hyper/ 2>/dev/null || true"
-    if (Test-Path "xtrader.py") {
-        & $KUBECTL --kubeconfig=$KUBECONFIG cp xtrader.py "macchinetta/${POD_DASH}:/data/xtrader.py"
-    }
-    if (Test-Path "XTrader.xlsx") {
-        & $KUBECTL --kubeconfig=$KUBECONFIG cp "XTrader.xlsx" "macchinetta/${POD_DASH}:/data/XTrader.xlsx"
-    }
-    if (Test-Path "oneshot_deals_manager.py") {
-        & $KUBECTL --kubeconfig=$KUBECONFIG cp oneshot_deals_manager.py "macchinetta/${POD_DASH}:/data/oneshot_deals_manager.py"
-    }
-    if (Test-Path "oneshot_tab.py") {
-        & $KUBECTL --kubeconfig=$KUBECONFIG cp oneshot_tab.py "macchinetta/${POD_DASH}:/data/oneshot_tab.py"
-    }
-    if (Test-Path "macchinetta_oneshot") {
-        & $KUBECTL --kubeconfig=$KUBECONFIG exec -n macchinetta $POD_DASH -- sh -c "mkdir -p /data/macchinetta_oneshot"
-        Get-ChildItem -Path "macchinetta_oneshot" -File | ForEach-Object {
-            $fname = $_.Name
-            & $KUBECTL --kubeconfig=$KUBECONFIG cp "macchinetta_oneshot/$fname" "macchinetta/${POD_DASH}:/data/macchinetta_oneshot/$fname"
-        }
-    }
-    Get-ChildItem -Path "macchinetta_trend" -File | ForEach-Object {
-        $fname = $_.Name
-        & $KUBECTL --kubeconfig=$KUBECONFIG cp "macchinetta_trend/$fname" "macchinetta/${POD_DASH}:/data/macchinetta_trend/$fname"
-    }
-    Get-ChildItem -Path "Sistema" -File | ForEach-Object {
-        $fname = $_.Name
-        & $KUBECTL --kubeconfig=$KUBECONFIG cp "Sistema/$fname" "macchinetta/${POD_DASH}:/data/Sistema/$fname"
-    }
-    if (Test-Path "hull_trend.json") {
-        & $KUBECTL --kubeconfig=$KUBECONFIG cp "hull_trend.json" "macchinetta/${POD_DASH}:/data/hull_trend.json"
-        foreach ($acc in @("FIORDOK_DEMO", "DANY_DEMO", "BONGIOLO_DEMO", "FIORDOK_REALE", "Logs_e_Cache")) {
-            & $KUBECTL --kubeconfig=$KUBECONFIG cp "hull_trend.json" "macchinetta/${POD_DASH}:/data/$acc/hull_trend.json"
-        }
-    }
-    if (Test-Path "DANY_REALE/.env") {
-        & $KUBECTL --kubeconfig=$KUBECONFIG cp "DANY_REALE/.env" "macchinetta/${POD_DASH}:/data/DANY_REALE/.env"
-    }
-    if (Test-Path "FIORDOK_REALE/.env") {
-        & $KUBECTL --kubeconfig=$KUBECONFIG cp "FIORDOK_REALE/.env" "macchinetta/${POD_DASH}:/data/FIORDOK_REALE/.env"
-    }
-    $seedFiordokReale = @'
-import os, glob, shutil, json, sys
-dest = "/data/FIORDOK_REALE"
-src = "/data/FIORDOK_DEMO"
+
+    $applyPy = @'
+import glob, json, os, shutil, sys, uuid, zipfile
+
+zip_path = "/tmp/macchinetta_sync.zip"
+data_root = "/data"
+if not os.path.isfile(zip_path):
+    raise FileNotFoundError(zip_path)
+
+with zipfile.ZipFile(zip_path, "r") as zf:
+    bad = zf.testzip()
+    if bad is not None:
+        raise RuntimeError(f"ZIP trasferito corrotto su: {bad}")
+    names = [n for n in zf.namelist() if n != "_sync_manifest.json"]
+    for arc in names:
+        rel = arc.replace("\\", "/").lstrip("/")
+        if not rel or ".." in rel.split("/"):
+            raise ValueError(f"Percorso non valido nello ZIP: {arc}")
+        dst = os.path.join(data_root, rel)
+        parent = os.path.dirname(dst)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        tmp_dst = f"{dst}.tmp.{os.getpid()}_{uuid.uuid4().hex[:8]}"
+        with zf.open(arc, "r") as src_f, open(tmp_dst, "wb") as out_f:
+            shutil.copyfileobj(src_f, out_f)
+        os.replace(tmp_dst, dst)
+
+try:
+    os.remove(zip_path)
+except Exception:
+    pass
+
+arch_dir = os.path.join(data_root, "Archivio_Hyper")
+os.makedirs(arch_dir, exist_ok=True)
+for hp in glob.glob(os.path.join(data_root, "hyper_*.py")):
+    try:
+        shutil.move(hp, os.path.join(arch_dir, os.path.basename(hp)))
+    except Exception:
+        pass
+
+hull_src = os.path.join(data_root, "hull_trend.json")
+if os.path.isfile(hull_src):
+    for acc in ("FIORDOK_DEMO", "DANY_DEMO", "BONGIOLO_DEMO", "FIORDOK_REALE", "Logs_e_Cache"):
+        acc_dir = os.path.join(data_root, acc)
+        os.makedirs(acc_dir, exist_ok=True)
+        shutil.copy2(hull_src, os.path.join(acc_dir, "hull_trend.json"))
+
+dest = os.path.join(data_root, "FIORDOK_REALE")
+src = os.path.join(data_root, "FIORDOK_DEMO")
 os.makedirs(dest, exist_ok=True)
 if not glob.glob(os.path.join(dest, "candele_*.json")) and os.path.isdir(src):
     for p in glob.glob(os.path.join(src, "candele_*.json")):
@@ -159,7 +206,6 @@ if not glob.glob(os.path.join(dest, "candele_*.json")) and os.path.isdir(src):
         if os.path.exists(ep) and not os.path.exists(os.path.join(dest, extra)):
             shutil.copy2(ep, os.path.join(dest, extra))
 if not os.path.exists(os.path.join(dest, "memoria_trend.json")):
-    sys.path.insert(0, "/data")
     instruments = ["AUD/NZD","CAD/JPY","CHF/JPY","EUR/JPY","GBP/JPY","GBP/USD","USD/CAD","USD/CHF","USD/JPY","Spot Gold","US 500 Cash"]
     mem = {n: {"timeframe": "HOUR", "size": 4, "size_max": 10, "scala": 2, "auto_restart": False, "attivo": False, "comando_reset": False, "direzione": "", "stato": "FLAT", "tipo_strategia": "TREND", "posizioni_core": [], "posizioni_incr": [], "storico_wip_trend": []} for n in instruments}
     with open(os.path.join(dest, "memoria_trend.json"), "w", encoding="utf-8") as f:
@@ -170,11 +216,18 @@ if not os.path.exists(os.path.join(dest, "memoria_parametri.json")):
 if not os.path.exists(os.path.join(dest, "storico_operazioni.csv")):
     with open(os.path.join(dest, "storico_operazioni.csv"), "w", encoding="utf-8") as f:
         f.write("Data Ora,Strumento,Operazione,Profitto EUR,Deal ID\n")
+
+print(f"Estratti e allineati atomically {len(names)} file su /data.")
 '@
-    $seedB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($seedFiordokReale))
-    & $KUBECTL --kubeconfig=$KUBECONFIG exec -n macchinetta $POD_DASH -- python3 -c "import base64; exec(base64.b64decode('$seedB64').decode())"
+    $applyB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($applyPy))
+    & $KUBECTL --kubeconfig=$KUBECONFIG exec -n macchinetta $POD_DASH -- python3 -c "import base64; exec(base64.b64decode('$applyB64').decode('utf-8'))"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "Errore durante l'estrazione del pacchetto su /data. Sincronizzazione interrotta." -ForegroundColor Red
+        exit 1
+    }
     Write-Host "File propagati correttamente nella PVC condivisa (/data)." -ForegroundColor Green
 } finally {
+    Remove-Item $bundleRel -Force -ErrorAction SilentlyContinue
     Pop-Location
 }
 

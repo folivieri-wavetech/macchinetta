@@ -10,8 +10,6 @@ import streamlit as st
 from macchinetta_oneshot import (
     apply_strategy_mode_to_config,
     azzera_oneshot_state,
-    carica_candele_backtest_oneshot,
-    carica_candele_daily_per_oneshot,
     carica_oneshot_state,
     compute_proportional_min_size,
     eur_per_price_unit,
@@ -21,8 +19,6 @@ from macchinetta_oneshot import (
     normalize_strategy_mode,
     resolve_oneshot_execution_mode,
     rome_parts,
-    run_backtest_oneshot,
-    run_backtest_oneshot_daily,
     salva_oneshot_state,
     total_open_margin,
 )
@@ -62,11 +58,6 @@ def _leggi_stato_live_quotes(conto: str) -> tuple[dict, dict]:
         return d.get("prezzi_live", {}) or {}, d.get("prezzi_bid_ask", {}) or {}
     except Exception:
         return {}, {}
-
-
-def _carica_candele_per_backtest(conto: str, market: dict) -> tuple[list[dict], str]:
-    """Carica e fonde archivio IG locale, storico condiviso e streaming OneShot a 0 chiamate IG."""
-    return carica_candele_backtest_oneshot(conto, market["name"], "HOUR")
 
 
 def _fx_rates_from_local(quotes_state: dict, prezzi_live: dict) -> dict[str, float]:
@@ -596,7 +587,7 @@ def _build_storico_per_strumento_5gg_html(
 
 
 def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
-    """Renderizza la tab OneShot (strategia ORB B1 su IG Demo/Reale o Simulazione Ombra + Backtest)."""
+    """Renderizza la tab OneShot (strategia ORB B1 su IG Demo/Reale o Simulazione Ombra)."""
 
     @st.fragment(run_every=15)
     def _render_fragment():
@@ -688,8 +679,8 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
 
         st.markdown("<hr style='margin-top:8px; margin-bottom:10px; border-top:1px solid rgba(255,255,255,0.12);'>", unsafe_allow_html=True)
 
-        sub_pf, sub_hist, sub_cfg, sub_bt, sub_rst = st.tabs([
-            "💼 Pfoglio & Live", "📜 Storico & Journal", "⚙️ Capitale OneShot", "🧪 Backtest Locale", "🧨 Azzera DB"
+        sub_pf, sub_hist, sub_cfg, sub_rst = st.tabs([
+            "💼 Pfoglio & Live", "📜 Storico & Journal", "⚙️ Capitale OneShot", "🧨 Azzera DB"
         ])
 
         with sub_pf:
@@ -839,63 +830,6 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                     salva_oneshot_state(conto_selezionato, state, bump_ui_seq=True)
                     st.success(f"✅ OneShot aggiornato: {_fmt_eur(new_cap)} € · {sm_labels[new_sm]}.")
                     st.rerun()
-
-        with sub_bt:
-            st.markdown("#### 🧪 Backtest Offline Multi-Strumento (0 Chiamate IG)")
-            st.caption("Usa le candele orarie già presenti in locale su disco (per i cross FX utilizza subito le candele H1 storiche già scaricate in Macchinetta).")
-            bt_options = [m["name"] for m in markets]
-            default_bt = [m["name"] for m in markets if m.get("asset_class") == "FX" or m.get("enabled")]
-            sel_bt_names = st.multiselect("Strumenti da simulare nel Backtest", bt_options, default=default_bt[:7], key=f"os_bt_sel_{conto_selezionato}")
-            if st.button("🚀 Esegui Backtest su Storico Locale", key=f"os_bt_run_{conto_selezionato}", type="primary"):
-                candles_bt = {}
-                daily_hist_bt = {}
-                info_src = []
-                bt_cfg = json.loads(json.dumps(cfg))
-                for m in bt_cfg["markets"]:
-                    if m["name"] in sel_bt_names:
-                        m["enabled"] = True
-                        bars_m, src_lbl = _carica_candele_per_backtest(conto_selezionato, m)
-                        if bars_m:
-                            candles_bt[m["epic"]] = bars_m
-                        if strategy_mode == "D1":
-                            d_bars_m, d_src_lbl = carica_candele_daily_per_oneshot(conto_selezionato, m["name"])
-                            if d_bars_m:
-                                daily_hist_bt[m["epic"]] = d_bars_m
-                                if not bars_m:
-                                    candles_bt[m["epic"]] = d_bars_m
-                                    src_lbl = d_src_lbl
-                        info_src.append(f"{m['name']}: {src_lbl}")
-                    else:
-                        m["enabled"] = False
-                if not candles_bt:
-                    st.warning("Nessuna candela oraria locale trovata per gli strumenti selezionati (gli indici accumulano candele H1 da Lightstreamer una volta acceso il motore; i cross FX sono già pronti se presenti nella cartella conto).")
-                else:
-                    if strategy_mode == "D1":
-                        res_bt = run_backtest_oneshot_daily(candles_bt, bt_cfg, daily_history_by_epic=daily_hist_bt)
-                    else:
-                        res_bt = run_backtest_oneshot(candles_bt, bt_cfg)
-                    st.info(" · ".join(info_src))
-                    b1, b2, b3, b4 = st.columns(4)
-                    b1.metric("Equity Finale", f"{_fmt_eur(res_bt['equity_finale'])} €", f"{res_bt['pnl_totale_eur']:+.2f} €")
-                    b2.metric("Trade Chiusi", res_bt["trades"], f"{res_bt['wins']}W / {res_bt['losses']}L")
-                    b3.metric("Win Rate", f"{res_bt['win_rate_pct']:.1f}%")
-                    b4.metric("Max Drawdown", f"{_fmt_eur(res_bt['max_dd_eur'])} €", f"{res_bt['max_dd_pct']:.2f}%")
-                    if res_bt["closed"]:
-                        df_bt = pd.DataFrame([
-                            {
-                                "Strumento": t["name"],
-                                "Dir": t["direction"],
-                                "Size": t["size"],
-                                "Ingresso": _fmt_ts_rome(t["entry_ts"]),
-                                "Uscita": _fmt_ts_rome(t["exit_ts"]),
-                                "Entry": t["entry_fill"],
-                                "Exit": t["exit_fill"],
-                                "Motivo": t["exit_reason"],
-                                "P/L €": f"{t['pnl_eur']:+.2f}",
-                            }
-                            for t in reversed(res_bt["closed"][-100:])
-                        ])
-                        st.dataframe(df_bt, width="stretch", hide_index=True)
 
         with sub_hist:
             st.markdown(f"#### 📜 Storico Operazioni OneShot Chiuse ({len(closed_all)})")
