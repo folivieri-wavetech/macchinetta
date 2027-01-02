@@ -7294,18 +7294,11 @@ else:
                             tk_str = f"{tk_val:.{dec_s}f}" if isinstance(tk_val, (int, float)) else "-"
                             atr_str_sub = f" | ATR21: {int(round(atr_val))}" if isinstance(atr_val, (int, float)) else ""
                             
-                            # 1. Cerca nella console live recente (ultime 500 righe)
+                            # 1. Fonte primaria certificata: cache persistente scritta da Motore_Trend (cache_ultimi_rilevamenti_kj.json)
                             line_match = None
-                            for r in reversed_lines:
-                                if f"[{s_nome}]" in r and ("Candela" in r or "🕯️" in r):
-                                    if f"[{tf}]" in r or f"({tf})" in r or (tf == "D1" and ("[D]" in r or "[D1]" in r or "(D)" in r or "(D1)" in r or "DAY" in r)):
-                                        line_match = r
-                                        if tf == "D1" and "[D]" in line_match and "[D1]" not in line_match:
-                                            line_match = line_match.replace("[D]", "[D1]")
-                                        break
-                            
-                            # Se trovata nel log recente con dati completi (O: H: L: C:), aggiorna cache
-                            if line_match and "O:" in line_match:
+                            cached_line = cache_kj.get(s_nome, {}).get(tf)
+                            if cached_line and "O:" in cached_line:
+                                line_match = cached_line
                                 if "ATR21:" in line_match:
                                     line_match = re.sub(r"ATR21:\s*([0-9]+(?:\.[0-9]+)?)", lambda m: f"ATR21: {int(round(float(m.group(1))))}", line_match)
                                 elif atr_str_sub:
@@ -7317,17 +7310,20 @@ else:
                                     line_match += f" | KJ: {kj_str}"
                                 if "TK:" not in line_match and tk_str != "-":
                                     line_match += f" TK: {tk_str}"
-                                if s_nome not in cache_kj:
-                                    cache_kj[s_nome] = {}
-                                if cache_kj[s_nome].get(tf) != line_match:
-                                    cache_kj[s_nome][tf] = line_match
-                                    cache_modificata = True
-                            
-                            # 2. Se non presente nel log recente (es. H4 o D1 usciti dal buffer), recupera dalla cache persistente
+
+                            # 2. Fallback: cerca nella console live recente ignorando eventuali candele piatte a mercato chiuso
                             if not line_match or "O:" not in line_match:
-                                cached_line = cache_kj.get(s_nome, {}).get(tf)
-                                if cached_line and "O:" in cached_line:
-                                    line_match = cached_line
+                                for r in reversed_lines:
+                                    if f"[{s_nome}]" in r and ("Candela" in r or "🕯️" in r):
+                                        if f"[{tf}]" in r or f"({tf})" in r or (tf == "D1" and ("[D]" in r or "[D1]" in r or "(D)" in r or "(D1)" in r or "DAY" in r)):
+                                            mo_hl = re.search(r"H:\s*([0-9\.]+)\s+L:\s*([0-9\.]+)", r)
+                                            if mo_hl and float(mo_hl.group(1)) <= float(mo_hl.group(2)):
+                                                continue
+                                            line_match = r
+                                            if tf == "D1" and "[D]" in line_match and "[D1]" not in line_match:
+                                                line_match = line_match.replace("[D]", "[D1]")
+                                            break
+                                if line_match and "O:" in line_match:
                                     if "ATR21:" in line_match:
                                         line_match = re.sub(r"ATR21:\s*([0-9]+(?:\.[0-9]+)?)", lambda m: f"ATR21: {int(round(float(m.group(1))))}", line_match)
                                     elif atr_str_sub:
@@ -7335,11 +7331,15 @@ else:
                                             line_match = line_match.replace(" | KJ:", f"{atr_str_sub} | KJ:")
                                         else:
                                             line_match += atr_str_sub
-                                    # Sincronizza KJ e TK se mancanti
                                     if "KJ:" not in line_match and kj_str != "-":
                                         line_match += f" | KJ: {kj_str}"
                                     if "TK:" not in line_match and tk_str != "-":
                                         line_match += f" TK: {tk_str}"
+                                    if s_nome not in cache_kj:
+                                        cache_kj[s_nome] = {}
+                                    if cache_kj[s_nome].get(tf) != line_match:
+                                        cache_kj[s_nome][tf] = line_match
+                                        cache_modificata = True
                             
                             # 3. Se non in cache (o privo di OHLC), ricostruisci dall'ultimo storico candele chiuso su disco
                             if not line_match or "O:" not in line_match:
