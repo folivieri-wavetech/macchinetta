@@ -822,6 +822,7 @@ def _get_oneshot_pfoglio_context(conto):
                 "valore_punto": float(m.get("contract_size", 1.0) or 1.0),
                 "valuta": str(m.get("currency", "EUR") or "EUR"),
                 "timeframe_hours": int(m.get("timeframe_hours", 1) or 1),
+                "strategy_mode": str(os_cfg.get("strategy_mode", "H2") or "H2").strip().upper(),
             }
             q_ep = quotes_raw.get(ep) or {}
             if q_ep.get("bid") and (q_ep.get("ask") or q_ep.get("offer")):
@@ -857,8 +858,10 @@ def calcola_ruolo_posizione(nome_strum, dir_pos, sz_pos, param_memoria, pos_dict
 
     if tipo_strategia == "ONESHOT":
         dir_str = "LONG" if dir_pos in ("BUY", "LONG") else "SHORT"
+        s_mode = str(param_memoria.get("strategy_mode") or "").strip().upper()
         tf_h = int(param_memoria.get("timeframe_hours", 2) or 2)
-        return f"<span style='color: #38bdf8; font-weight: bold;'>🎯 OneShot ({dir_str}) <span style='color: #FFD700;'>[H{tf_h}]</span></span>"
+        tf_badge = "D1" if s_mode == "D1" else f"H{tf_h}"
+        return f"<span style='color: #38bdf8; font-weight: bold;'>🎯 OneShot ({dir_str}) <span style='color: #FFD700;'>[{tf_badge}]</span></span>"
     
     if tipo_strategia == "TREND":
         tf_val = param_memoria.get("timeframe", "HOUR")
@@ -3473,7 +3476,11 @@ else:
                         tot_pnl_eur += (pts * sz * valore_punto * rate)
 
                     if is_oneshot:
-                        meta_os_p = {"tipo_strategia": "ONESHOT", "timeframe_hours": c.get("timeframe_hours", 2)}
+                        meta_os_p = {
+                            "tipo_strategia": "ONESHOT",
+                            "timeframe_hours": c.get("timeframe_hours", 2),
+                            "strategy_mode": c.get("strategy_mode", "H2"),
+                        }
                         ruoli_master.add(get_role_pos(nome, dir, sz, meta_os_p, p['position']))
                     else:
                         ruoli_master.add(get_role_pos(nome, dir, sz, mem_corrente.get(nome, {}), p['position']))
@@ -6423,7 +6430,11 @@ else:
                         
                     is_deal_t_rec = (not is_deal_os_rec) and (str(deal_id).strip() in t_deals_rec)
                     if is_deal_os_rec:
-                        param_inst = {"tipo_strategia": "ONESHOT", "timeframe_hours": cfg.get("timeframe_hours", 2)}
+                        param_inst = {
+                            "tipo_strategia": "ONESHOT",
+                            "timeframe_hours": cfg.get("timeframe_hours", 2),
+                            "strategy_mode": cfg.get("strategy_mode", "H2"),
+                        }
                     elif is_deal_t_rec:
                         param_inst = memoria_trend_attuale.get(nome, {})
                     else:

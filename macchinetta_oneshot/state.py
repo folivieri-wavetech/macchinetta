@@ -73,6 +73,7 @@ def crea_stato_iniziale_oneshot(config: dict = None, conto: str = None) -> dict:
         "realised_pnl_eur": 0.0,
         "peak_equity_eur": cap,
         "day": {"key": "", "pnl_eur": 0.0, "losses_by_epic": {}},
+        "daily_opens": {},
         "ranges": {},
         "working_orders": {},
         "positions": {},
@@ -118,7 +119,7 @@ def carica_oneshot_state(conto: str = None) -> dict:
             if raw_ver < 7:
                 realised = float(merged.get("realised_pnl_eur", 0.0) or 0.0)
                 merged["peak_equity_eur"] = round(new_cap + max(0.0, realised), 2)
-        for dict_k in ("day", "ranges", "working_orders", "positions", "last_processed_ts", "quotes", "counters", "runner_status"):
+        for dict_k in ("day", "daily_opens", "ranges", "working_orders", "positions", "last_processed_ts", "quotes", "counters", "runner_status"):
             if isinstance(raw.get(dict_k), dict):
                 if dict_k in ("day", "counters"):
                     merged[dict_k].update(raw[dict_k])
@@ -409,3 +410,144 @@ def carica_candele_backtest_oneshot(conto: str, nome: str, timeframe: str = "HOU
     out = [merged[k] for k in sorted(merged.keys())]
     src = "Archivio IG + Streaming" if (has_archive and c_stream) else ("Archivio IG locale" if has_archive else ("Streaming OneShot locale" if c_stream else "Storico locale"))
     return out, f"{src} ({len(out)} H1)"
+
+
+def _rome_day_and_hour(ts_ms: float) -> tuple[str, int, int]:
+    dt = datetime.datetime.fromtimestamp(float(ts_ms) / 1000.0, tz=_TZ_ROME)
+    return dt.strftime("%Y-%m-%d"), dt.hour, dt.weekday()
+
+
+def carica_candele_daily_per_oneshot(conto: str, nome_strumento: str) -> tuple[list[dict], str]:
+    """Costruisce/carica barre Daily Europe/Rome (solo feriali) senza chiamate API IG /prices.
+
+    Ordine di priorità per ciascun giorno operativo (weekday < 5):
+      1) Barre costruite da candele H1 reali (candele_oneshot_*_HOUR.json / candele_*_HOUR.json / cache bt)
+         con almeno 4 barre orarie (evita barre residue domenicali da 1 ora).
+      2) Barre salvate direttamente in candele_oneshot_<nome>_DAY.json (es. live tracker OneShot)
+         e cache locali *_DAY.json per completare eventuali giorni storici mancanti.
+    """
+    day_bars: dict[str, dict] = {}
+    sources_used: list[str] = []
+
+    # 1) Cache DAY (OneShot tracker / Trend / bt storica) come base storica
+    day_raw, src_day = carica_candele_backtest_oneshot(conto, nome_strumento, timeframe="DAY")
+    if day_raw:
+        sources_used.append(src_day)
+        for b in day_raw:
+            ts_iso = str(b.get("ts_iso", "") or "")
+            if len(ts_iso) >= 10 and ts_iso[4] == "-":
+                dk = ts_iso[:10]
+                try:
+                    wk = datetime.date.fromisoformat(dk).weekday()
+                    ts_day = int(
+                        datetime.datetime(int(dk[:4]), int(dk[5:7]), int(dk[8:10]), 0, 0, tzinfo=_TZ_ROME).timestamp()
+                        * 1000
+                    )
+                except Exception:
+                    dk, _, wk = _rome_day_and_hour(b["ts"])
+                    ts_day = int(b["ts"])
+            else:
+                dk, _, wk = _rome_day_and_hour(b["ts"])
+                ts_day = int(b["ts"])
+            if wk >= 5:
+                continue
+            hi = float(b["high"])
+            lo = float(b["low"])
+            day_bars[dk] = {
+                "ts": ts_day,
+                "day_key": dk,
+                "open": float(b["open"]),
+                "high": hi,
+                "low": lo,
+                "close": float(b["close"]),
+                "w": max(0.0, hi - lo),
+            }
+
+    # 2) Cache HOUR aggregata in Europe/Rome (base archivio/backtest + conto)
+    def _aggregate_h1_into_day_bars(bars_list: list[dict]) -> None:
+        by_day: dict[str, list[dict]] = {}
+        for b in (bars_list or []):
+            try:
+                dk, _, wk = _rome_day_and_hour(b["ts"])
+            except Exception:
+                continue
+            if wk >= 5:
+                continue
+            by_day.setdefault(dk, []).append(b)
+        for dk, hbs in by_day.items():
+            if len(hbs) < 4:
+                continue
+            hbs.sort(key=lambda x: x["ts"])
+            hi = max(float(x["high"]) for x in hbs)
+            lo = min(float(x["low"]) for x in hbs)
+            dt_0 = datetime.datetime.fromtimestamp(float(hbs[0]["ts"]) / 1000.0, tz=_TZ_ROME)
+            ts_day = int(datetime.datetime(dt_0.year, dt_0.month, dt_0.day, 0, 0, tzinfo=_TZ_ROME).timestamp() * 1000)
+            day_bars[dk] = {
+                "ts": ts_day,
+                "day_key": dk,
+                "open": float(hbs[0]["open"]),
+                "high": hi,
+                "low": lo,
+                "close": float(hbs[-1]["close"]),
+                "w": max(0.0, hi - lo),
+            }
+
+    h1_raw, src_h1 = carica_candele_backtest_oneshot(conto, nome_strumento, timeframe="HOUR")
+    if h1_raw:
+        sources_used.append(src_h1)
+        _aggregate_h1_into_day_bars(h1_raw)
+
+    # 3) Precedenza alle candele H1 accumulate localmente sul conto corrente
+    live_h1 = carica_candele_oneshot(conto, nome_strumento, timeframe="HOUR")
+    if live_h1:
+        _aggregate_h1_into_day_bars(live_h1)
+
+    # 4) Massima priorita' ai giorni salvati esplicitamente da OneShot Live Tracker (se completi)
+    live_day = carica_candele_oneshot(conto, nome_strumento, timeframe="DAY")
+    if live_day:
+        sources_used.append(f"OneShot DAY ({len(live_day)})")
+        for b in live_day:
+            try:
+                dk, _, wk = _rome_day_and_hour(b["ts"])
+            except Exception:
+                continue
+            if wk >= 5:
+                continue
+            hi = float(b["high"])
+            lo = float(b["low"])
+            day_bars[dk] = {
+                "ts": int(b["ts"]),
+                "day_key": dk,
+                "open": float(b["open"]),
+                "high": hi,
+                "low": lo,
+                "close": float(b["close"]),
+                "w": max(0.0, hi - lo),
+            }
+
+    seq = [day_bars[k] for k in sorted(day_bars.keys())]
+    src_label = " + ".join(sources_used) if sources_used else "Nessuna"
+    return seq, f"{src_label} ({len(seq)} D1)"
+
+
+def get_today_open_from_hour_cache(conto: str, nome_strumento: str, today_key: str) -> float | None:
+    """Recupera l'Open odierno (00:00 Europe/Rome o prima barra disponibile) dalle candele H1 locali."""
+    if not today_key:
+        return None
+    candidates: list[dict] = []
+    candidates.extend(carica_candele_oneshot(conto, nome_strumento, timeframe="HOUR") or [])
+    if not candidates:
+        h1_bt, _ = carica_candele_backtest_oneshot(conto, nome_strumento, timeframe="HOUR")
+        candidates.extend(h1_bt or [])
+    today_bars = []
+    for b in candidates:
+        try:
+            dk, hr, _ = _rome_day_and_hour(b["ts"])
+        except Exception:
+            continue
+        if dk == today_key:
+            today_bars.append((hr, float(b["ts"]), float(b["open"])))
+    if not today_bars:
+        return None
+    today_bars.sort(key=lambda x: (x[0], x[1]))
+    return float(today_bars[0][2])

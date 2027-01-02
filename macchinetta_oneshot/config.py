@@ -5,14 +5,74 @@ import math
 # Standard ufficiali congelati da codice (unica leva operativa UI: Capitale OneShot).
 
 ONESHOT_BASE_CAPITAL_EUR = 15000.0
-# Base 15.000 EUR: Gold 5.0 / US500 5.0 / DAX 1.0 con tolleranza -20% (4.0 / 4.0 / 0.8),
+ONESHOT_STRATEGY_MODES = ("H2", "D1")
+DEFAULT_STRATEGY_MODE = "H2"
+
+# Base 15.000 EUR (H2): Gold 5.0 / US500 5.0 / DAX 1.0 con tolleranza -20% (4.0 / 4.0 / 0.8),
 # rispettando sempre i minimi reali IG Italia (0.5 DAX / 0.1 Gold / 1.0 US500).
+# In modalità Daily (D1) si utilizzano direttamente i minimi reali IG Italia (ig_min)
+# perché SL = 1.00 * W Daily richiede granularità piena senza salti.
 ONESHOT_MIN_SIZE_SPECS = {
     "IX.D.DAX.IFMM.IP": {"name": "DAX 40", "base_15k": 0.8, "ig_min": 0.5},
     "CS.D.CFEGOLD.CEB.IP": {"name": "Spot Gold", "base_15k": 4.0, "ig_min": 0.1},
     "IX.D.SPTRD.IEB.IP": {"name": "US 500 Cash", "base_15k": 4.0, "ig_min": 1.0},
 }
 _ONESHOT_MIN_SIZE_BY_NAME = {v["name"]: v for v in ONESHOT_MIN_SIZE_SPECS.values()}
+
+ONESHOT_D1_REAL_MIN_SIZE = {ep: float(spec["ig_min"]) for ep, spec in ONESHOT_MIN_SIZE_SPECS.items()}
+ONESHOT_H2_RISK_PCT = 0.80
+ONESHOT_D1_RISK_PCT = 1.00
+
+ONESHOT_H2_STRATEGY_DEFAULTS = {
+    "window_mode": "hourly",
+    "stop_range_mult": 0.5,
+    "target_r": 3.0,
+    "target_mode": "r",
+    "trailing_mode": "mfe_lock",
+    "trail_activation_r": 0.5,
+    "trail_distance_r": 0.5,
+    "k_open_mult": 0.45,
+    "skip_inside": True,
+    "overnight_min_r": 0.50,
+    "overnight_be_lock_r": 0.05,
+    "close_friday_eod": True,
+    "eod_hour_rome": 22,
+    "one_entry_per_day": True,
+    "require_min_working_dist": False,
+    "respect_eod": True,
+}
+
+ONESHOT_D1_STRATEGY_DEFAULTS = {
+    "window_mode": "daily",
+    "stop_range_mult": 1.0,
+    "target_r": 2.0,
+    "target_mode": "r",
+    "trailing_mode": "none",
+    "trail_activation_r": 99.0,
+    "trail_distance_r": 0.0,
+    "k_open_mult": 0.45,
+    "skip_inside": True,
+    "overnight_min_r": 0.50,
+    "overnight_be_lock_r": 0.05,
+    "close_friday_eod": True,
+    "eod_hour_rome": 22,
+    "one_entry_per_day": True,
+    "require_min_working_dist": False,
+    "respect_eod": True,
+}
+
+ONESHOT_H2_EOD_HOURS = {
+    "IX.D.DAX.IFMM.IP": 19,
+    "CS.D.CFEGOLD.CEB.IP": 22,
+    "IX.D.SPTRD.IEB.IP": 22,
+}
+
+
+def normalize_strategy_mode(mode: str | None) -> str:
+    raw = str(mode or DEFAULT_STRATEGY_MODE).strip().upper()
+    if raw in ("D1", "DAILY", "DAILY_D1", "ZERO_H1", "D1_ZERO_H1"):
+        return "D1"
+    return "H2"
 
 LEGACY_EUR_TO_USD_EPICS = {
     "CS.D.CFEGOLD.CBE.IP": "CS.D.CFEGOLD.CEB.IP",
@@ -250,46 +310,43 @@ DEFAULT_ONESHOT_FX_CATALOG = [
 ]
 
 DEFAULT_ONESHOT_CONFIG = {
-    "schema_version": 15,
+    "schema_version": 16,
     "enabled": False,                # Motore spento fino ad attivazione esplicita da Dashboard
     "execution_mode": "LIVE_IG",     # LIVE_IG (DEMO_IG / REALE_IG su conto IG) | OMBRA_SIM (simulazione isolata)
+    "strategy_mode": DEFAULT_STRATEGY_MODE,  # "H2" (Intraday 2h) | "D1" (Daily Zero-H1)
     "capital_eur": 15000.0,
-    "auto_scale_min_size": True,     # Scala min_size in proporzione a capital_eur (base 15k -> 4.0/4.0/0.8)
+    "auto_scale_min_size": True,     # In H2 scala min_size da capital_eur; in D1 usa minimi reali IG (0.5/0.1/1.0)
     "compound": False,
-    "risk_per_trade_pct": 0.80,      # ~120.00 EUR su 15.000 EUR
+    "risk_per_trade_pct": ONESHOT_H2_RISK_PCT,  # 0.80% in H2 | 1.00% in D1
     "max_positions": 5,
     "max_same_direction": 3,
     "max_margin_per_pos_pct": 35.0,  # Cap sicurezza margine IG per singola posizione (5.250 EUR su 15k)
     "max_total_margin_pct": 70.0,    # Massimo capitale impegnato a margine complessivo (10.500 EUR su 15k)
     "size_step": 0.1,
-    "strategy": {
-        "window_mode": "hourly",
-        "stop_range_mult": 0.5,
-        "target_r": 3.0,
-        "target_mode": "r",          # "r" | "eod"
-        "trailing_enabled": True,    # TRAIL_0.5
-        "trail_activation_r": 0.5,
-        "trail_r": 0.5,
-        "trail_timeframe_hours": 1,  # Aggiorna TS a ogni chiusura H1 (dopo 1a candela)
-        "max_losses_per_day_per_market": 1,  # Freno anti-frullino: max 1 stop/giorno per strumento
-        "require_min_working_dist": False,   # Regola 3.5: nessun skip preventivo su pendenti, 3 tentativi reali IG
-        "respect_eod": True,
-        "fresh_window_max_delay_min": 10,
-    },
+    "strategy": copy.deepcopy(ONESHOT_H2_STRATEGY_DEFAULTS),
     "markets": DEFAULT_ONESHOT_MARKETS + DEFAULT_ONESHOT_FX_CATALOG,
 }
 
 
-def compute_proportional_min_size(market: dict, capital_eur: float, size_step: float = 0.1) -> float:
+def compute_proportional_min_size(
+    market: dict,
+    capital_eur: float,
+    size_step: float = 0.1,
+    strategy_mode: str | None = None,
+) -> float:
     """
-    Calcola la Min Size proporzionale al Capitale OneShot sulla base 15.000 EUR (4.0 Gold / 4.0 US500 / 0.8 DAX),
-    arrotondata per difetto a step e mai inferiore al minimo reale IG dello strumento.
+    Calcola la Min Size per OneShot:
+    - In modalità 'D1' (Daily Zero-H1): utilizza direttamente i minimi reali IG Italia (0.5 DAX / 0.1 Gold / 1.0 US500).
+    - In modalità 'H2' (default): scala in proporzione a capital_eur sulla base 15k (0.8 / 4.0 / 4.0), mai sotto IG min.
     """
     epic = str((market or {}).get("epic", "")).strip()
     name = str((market or {}).get("name", "")).strip()
     spec = ONESHOT_MIN_SIZE_SPECS.get(epic) or _ONESHOT_MIN_SIZE_BY_NAME.get(name)
     if not spec:
         return round(max(0.1, float((market or {}).get("min_size", 1.0) or 1.0)), 4)
+
+    if normalize_strategy_mode(strategy_mode) == "D1":
+        return round(float(spec["ig_min"]), 4)
 
     cap = max(500.0, float(capital_eur or ONESHOT_BASE_CAPITAL_EUR))
     step = float(size_step or (market or {}).get("size_step", 0.1) or 0.1)
@@ -300,16 +357,63 @@ def compute_proportional_min_size(market: dict, capital_eur: float, size_step: f
     return round(max(float(spec["ig_min"]), scaled), 4)
 
 
-def sync_markets_min_size_for_capital(markets: list[dict], capital_eur: float, size_step: float = 0.1) -> list[dict]:
-    """Aggiorna min_size degli strumenti ufficiali OneShot in proporzione a capital_eur."""
+def sync_markets_min_size_for_capital(
+    markets: list[dict],
+    capital_eur: float,
+    size_step: float = 0.1,
+    strategy_mode: str | None = None,
+) -> list[dict]:
+    """Aggiorna min_size degli strumenti ufficiali OneShot in base a strategy_mode e capital_eur."""
+    mode = normalize_strategy_mode(strategy_mode)
     for m in (markets or []):
         if not isinstance(m, dict):
             continue
         epic = str(m.get("epic", "")).strip()
         name = str(m.get("name", "")).strip()
         if epic in ONESHOT_MIN_SIZE_SPECS or name in _ONESHOT_MIN_SIZE_BY_NAME:
-            m["min_size"] = compute_proportional_min_size(m, capital_eur, size_step=size_step)
+            m["min_size"] = compute_proportional_min_size(m, capital_eur, size_step=size_step, strategy_mode=mode)
     return markets
+
+
+def apply_strategy_mode_to_config(cfg: dict, strategy_mode: str | None = None) -> dict:
+    """Applica al dizionario config tutti i parametri ufficiali congelati della modalità selezionata ('H2' o 'D1')."""
+    if not isinstance(cfg, dict):
+        cfg = get_default_oneshot_config()
+    mode = normalize_strategy_mode(strategy_mode if strategy_mode is not None else cfg.get("strategy_mode"))
+    cfg["strategy_mode"] = mode
+    cfg["compound"] = False
+    cfg["max_positions"] = 5
+    cfg["max_same_direction"] = 3
+    cfg["max_margin_per_pos_pct"] = 35.0
+    cfg["max_total_margin_pct"] = 70.0
+    cap_cur = max(500.0, float(cfg.get("capital_eur", ONESHOT_BASE_CAPITAL_EUR) or ONESHOT_BASE_CAPITAL_EUR))
+    step_cur = float(cfg.get("size_step", 0.1) or 0.1)
+
+    if mode == "D1":
+        cfg["risk_per_trade_pct"] = ONESHOT_D1_RISK_PCT
+        strat = copy.deepcopy(ONESHOT_D1_STRATEGY_DEFAULTS)
+        cfg["strategy"] = strat
+        for m in cfg.get("markets", []):
+            if not isinstance(m, dict):
+                continue
+            ep = str(m.get("epic", "")).strip()
+            if ep in ONESHOT_D1_REAL_MIN_SIZE or ep in ONESHOT_H2_EOD_HOURS:
+                m["eod_hour_rome"] = 22
+    else:
+        cfg["risk_per_trade_pct"] = ONESHOT_H2_RISK_PCT
+        strat = copy.deepcopy(ONESHOT_H2_STRATEGY_DEFAULTS)
+        cfg["strategy"] = strat
+        for m in cfg.get("markets", []):
+            if not isinstance(m, dict):
+                continue
+            ep = str(m.get("epic", "")).strip()
+            if ep in ONESHOT_H2_EOD_HOURS:
+                m["timeframe_hours"] = 2
+                m["eod_hour_rome"] = ONESHOT_H2_EOD_HOURS[ep]
+
+    if cfg.get("auto_scale_min_size", True):
+        sync_markets_min_size_for_capital(cfg.get("markets", []), cap_cur, size_step=step_cur, strategy_mode=mode)
+    return cfg
 
 
 def get_default_oneshot_config() -> dict:
@@ -466,23 +570,21 @@ def merge_oneshot_config(custom_cfg: dict = None) -> dict:
         cap_cur = float(cfg.get("capital_eur", std["capital_eur"]) or std["capital_eur"])
         en_cur = bool(cfg.get("enabled", False))
         mode_cur = cfg.get("execution_mode", "LIVE_IG")
+        smode_cur = normalize_strategy_mode(custom_cfg.get("strategy_mode"))
         cfg = std
         cfg["capital_eur"] = cap_cur
         cfg["enabled"] = en_cur
         cfg["execution_mode"] = mode_cur
+        cfg["strategy_mode"] = smode_cur
 
+    cfg["strategy_mode"] = normalize_strategy_mode(cfg.get("strategy_mode"))
     for m in cfg.get("markets", []):
         if isinstance(m, dict):
             m["timeframe_hours"] = market_timeframe_hours(m)
 
-    if cfg.get("auto_scale_min_size", True):
-        sync_markets_min_size_for_capital(
-            cfg.get("markets", []),
-            float(cfg.get("capital_eur", ONESHOT_BASE_CAPITAL_EUR) or ONESHOT_BASE_CAPITAL_EUR),
-            float(cfg.get("size_step", 0.1) or 0.1),
-        )
+    apply_strategy_mode_to_config(cfg, cfg["strategy_mode"])
 
-    cfg["schema_version"] = 15
+    cfg["schema_version"] = 16
     return cfg
 
 

@@ -8,7 +8,10 @@ import pandas as pd
 import streamlit as st
 
 from macchinetta_oneshot import (
+    apply_strategy_mode_to_config,
+    azzera_oneshot_state,
     carica_candele_backtest_oneshot,
+    carica_candele_daily_per_oneshot,
     carica_oneshot_state,
     compute_proportional_min_size,
     equity_eur,
@@ -16,11 +19,12 @@ from macchinetta_oneshot import (
     get_default_oneshot_config,
     is_hourly_range_hour,
     market_timeframe_hours,
+    normalize_strategy_mode,
     resolve_oneshot_execution_mode,
     rome_parts,
     run_backtest_oneshot,
+    run_backtest_oneshot_daily,
     salva_oneshot_state,
-    azzera_oneshot_state,
     sync_markets_min_size_for_capital,
     total_open_margin,
 )
@@ -123,7 +127,7 @@ def _calcola_pnl_aperto_oneshot(positions: dict, markets_by_epic: dict, quotes_s
     return round(tot, 2)
 
 
-def _is_finestra_strumento_aperta(market: dict, now_ms: float | None = None) -> bool:
+def _is_finestra_strumento_aperta(market: dict, now_ms: float | None = None, strategy_mode: str = "H2") -> bool:
     """True se lo strumento è attualmente dentro la finestra temporale operativa (Lun-Ven, fuori rollover)."""
     if not market or not market.get("enabled", True):
         return False
@@ -137,6 +141,9 @@ def _is_finestra_strumento_aperta(market: dict, now_ms: float | None = None) -> 
         return False
     if wd < 5 and ((dt.hour == 22 and dt.minute >= 45) or dt.hour == 23 or (dt.hour == 0 and dt.minute < 2)):
         return False
+
+    if normalize_strategy_mode(strategy_mode) == "D1":
+        return 0 <= dt.hour < int(market.get("eod_hour_rome", 22) or 22)
 
     start_h = int(market.get("range_start_hour_rome", 9) or 0)
     eod_h = int(market.get("eod_hour_rome", 17) or 0)
@@ -167,8 +174,10 @@ def _build_sintesi_strumenti_html(
     eq_live: float,
     now_ms: float | None = None,
     working_orders: dict | None = None,
+    strategy_mode: str = "H2",
 ) -> str:
     """Costruisce la tabella HTML compatta (100% width, zero scroll orizzontale) per Sintesi strumenti LIVE."""
+    s_mode = normalize_strategy_mode(strategy_mode)
     now_ref_ms = float(now_ms) if now_ms is not None else (time.time() * 1000.0)
     today_key, _ = rome_parts(now_ref_ms)
     pnl_oggi_by_ep = {}
@@ -207,10 +216,26 @@ def _build_sintesi_strumenti_html(
             isinstance(wo, dict) and wo.get("epic") == ep
             for wo in (working_orders or {}).values()
         )
-        is_open_win = _is_finestra_strumento_aperta(m, now_ms=now_ref_ms)
+        is_open_win = _is_finestra_strumento_aperta(m, now_ms=now_ref_ms, strategy_mode=s_mode)
 
         raw_st = str(rng.get("status", "idle"))
-        if (pos_m or has_wo) and rng.get("low") is not None and rng.get("high") is not None:
+        if s_mode == "D1":
+            if rng.get("trig_long") is not None and rng.get("trig_short") is not None:
+                t_lo = float(rng["trig_short"])
+                t_hi = float(rng["trig_long"])
+                w_pt = max(0.0, float(rng.get("high", 0.0) or 0.0) - float(rng.get("low", 0.0) or 0.0))
+                range_html = (
+                    f"<div style='color:#e2e8f0;'>{t_lo:.{dec_m}f}–{t_hi:.{dec_m}f}</div>"
+                    f"<div style='color:#94a3b8; font-size:0.68rem;'>B1 {w_pt:.{min(dec_m, 2)}f} pt</div>"
+                )
+            elif is_open_win and not pos_m and raw_st not in ("skipped_inside", "missed_intraday", "daily_limit"):
+                range_html = (
+                    "<div style='color:#FFD700; font-weight:700;'>ATTESA</div>"
+                    "<div style='color:#cbd5e1; font-size:0.68rem;'>Open D1</div>"
+                )
+            else:
+                range_html = "<span style='color:#64748b;'>-</span>"
+        elif (pos_m or has_wo) and rng.get("low") is not None and rng.get("high") is not None:
             r_lo = float(rng["low"])
             r_hi = float(rng["high"])
             w_pt = r_hi - r_lo
@@ -240,7 +265,12 @@ def _build_sintesi_strumenti_html(
             sl_v = float(pos_m.get("stop", 0.0) or 0.0)
             tp_raw = pos_m.get("target")
             tp_txt = f"{float(tp_raw):.{dec_m}f}" if tp_raw is not None else "EOD"
-            trail_txt = " · TRAIL" if pos_m.get("trail_active") else ""
+            if pos_m.get("overnight_be_active"):
+                trail_txt = " · OVERNIGHT BE"
+            elif pos_m.get("trail_active"):
+                trail_txt = " · TRAIL"
+            else:
+                trail_txt = ""
             stato_html = (
                 f"<div style='color:{dir_col}; font-weight:700;'>{dir_emoji} {html.escape(str(pos_m.get('direction', '')))} @ {float(pos_m.get('entry_fill', 0)):.{dec_m}f}</div>"
                 f"<div style='color:#94a3b8; font-size:0.68rem;'>SL {sl_v:.{dec_m}f} · TP {tp_txt}{trail_txt}</div>"
@@ -261,7 +291,11 @@ def _build_sintesi_strumenti_html(
             r_sub = f"<div style='color:{pnl_col}; font-size:0.68rem;'>{pnl_ep / r_eur:+.2f}R</div>" if r_eur > 0 else ""
             pnl_live_html = f"<div style='color:{pnl_col}; font-weight:700;'>{'+' if pnl_ep > 0 else ''}{_fmt_eur(pnl_ep)} €</div>{r_sub}"
         else:
-            if raw_st == "daily_limit":
+            if raw_st == "skipped_inside":
+                stato_html = "<span style='color:#94a3b8;'>⏭️ Inside Day (skip)</span>"
+            elif raw_st == "missed_intraday":
+                stato_html = "<span style='color:#94a3b8;'>⏭️ Trigger già superato</span>"
+            elif raw_st == "daily_limit":
                 stato_html = "<span style='color:#f59e0b; font-weight:600;'>🛑 Stop giornaliero</span>"
             elif raw_st in ("ambiguous", "missed"):
                 stato_html = "<span style='color:#94a3b8;'>⚪ Finestra saltata</span>"
@@ -281,8 +315,8 @@ def _build_sintesi_strumenti_html(
         else:
             pnl_og_html = "<span style='color:#64748b;'>-</span>"
 
-        sh_m = int(m.get("range_start_hour_rome", 9) or 0)
-        eh_m = int(m.get("eod_hour_rome", 17) or 0)
+        sh_m = 0 if s_mode == "D1" else int(m.get("range_start_hour_rome", 9) or 0)
+        eh_m = int(m.get("eod_hour_rome", 22 if s_mode == "D1" else 17) or (22 if s_mode == "D1" else 17))
         if is_open_win:
             finestra_html = (
                 "<span style='display:inline-block; padding:2px 6px; border-radius:4px; "
@@ -296,9 +330,10 @@ def _build_sintesi_strumenti_html(
                 "color:#ff4b4b; font-weight:700; font-size:0.70rem; letter-spacing:0.04em;'>CLOSE</span>"
             )
 
+        tf_badge_m = "D1" if s_mode == "D1" else f"H{tf_m}"
         mkt_html = (
             f"<div style='color:#f8fafc; font-weight:700;'>{html.escape(m['name'])}</div>"
-            f"<div style='color:#94a3b8; font-size:0.68rem;'>H{tf_m} · {sh_m:02d}-{eh_m:02d} · min {min_sz_m:g}</div>"
+            f"<div style='color:#94a3b8; font-size:0.68rem;'>{tf_badge_m} · {sh_m:02d}-{eh_m:02d} · min {min_sz_m:g}</div>"
         )
 
         rows_html.append(
@@ -599,8 +634,14 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
             if is_enabled
             else "<span style='background: rgba(148,163,184,0.18); border: 1px solid #64748b; color: #cbd5e1; padding: 3px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 700;'>⏸️ IN PAUSA (Spento)</span>"
         )
+        strategy_mode = normalize_strategy_mode(cfg.get("strategy_mode"))
+        strat_badge = (
+            "<span style='background: rgba(56,189,248,0.18); border: 1px solid #38bdf8; color: #bae6fd; padding: 3px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 700;'>📅 DAILY D1 · Zero H1</span>"
+            if strategy_mode == "D1"
+            else "<span style='background: rgba(56,189,248,0.14); border: 1px solid #38bdf8; color: #e0f2fe; padding: 3px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 700;'>⏱️ B1 H2 Intraday</span>"
+        )
         st.markdown(
-            f"<div style='text-align:center; margin-bottom: 10px;'>Conto riferimento: <b>{conto_selezionato}</b> &nbsp; {mode_badge} &nbsp; {run_badge}</div>",
+            f"<div style='text-align:center; margin-bottom: 10px;'>Conto riferimento: <b>{conto_selezionato}</b> &nbsp; {strat_badge} &nbsp; {mode_badge} &nbsp; {run_badge}</div>",
             unsafe_allow_html=True,
         )
 
@@ -667,17 +708,25 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                 upd_str = _fmt_ts_rome(upd_ts * 1000.0) if upd_ts else "Mai eseguito"
                 r_st = state.get("runner_status") or {}
                 feed_lbl = f" · Feed {r_st.get('stream', '-')}" if is_enabled and r_st.get("stream") else ""
-                tf_labels = sorted({f"H{int(m.get('timeframe_hours', 1) or 1)}" for m in enabled_markets}) or ["H1"]
-                cmp_lbl = "Capitalizzazione utili" if cfg.get("compound", False) else "Capitale Fisso"
-                trail_lbl = "H1" if int(strat.get("trail_timeframe_hours", 1) or 1) == 1 else "H2"
-                max_l_day = int(strat.get("max_losses_per_day_per_market", 1) or 0)
-                loss_lbl = f" · Max {max_l_day} loss/gg" if max_l_day > 0 else ""
-                st.caption(
-                    f"Regole attive: B1 {'/'.join(tf_labels)} · {cmp_lbl} · Stop {strat.get('stop_range_mult', 0.5)}x range · "
-                    f"Target {strat.get('target_r', 3.0)}R · TRAIL_0.5 ({trail_lbl}) · Rischio {cfg.get('risk_per_trade_pct', 0.80)}%{loss_lbl} · "
-                    f"Cap {cfg.get('max_positions', 5)} pos / {cfg.get('max_same_direction', 3)} dir · "
-                    f"Ultimo agg.: {upd_str}{feed_lbl}"
-                )
+                if strategy_mode == "D1":
+                    st.caption(
+                        f"Regole attive: Daily (D1 Zero-H1) · Skip Inside Day · Open +/- {strat.get('k_open_mult', 0.45)}x W · "
+                        f"SL {strat.get('stop_range_mult', 1.0)}x W · TP {strat.get('target_r', 2.0)}R · "
+                        f"EOD 22:00 (Lun-Gio >= +0.50R Overnight BE +0.05R / Ven chiude) · Rischio {cfg.get('risk_per_trade_pct', 1.00)}% · "
+                        f"Cap {cfg.get('max_positions', 5)} pos / {cfg.get('max_same_direction', 3)} dir · Ultimo agg.: {upd_str}{feed_lbl}"
+                    )
+                else:
+                    tf_labels = sorted({f"H{int(m.get('timeframe_hours', 1) or 1)}" for m in enabled_markets}) or ["H1"]
+                    cmp_lbl = "Capitalizzazione utili" if cfg.get("compound", False) else "Capitale Fisso"
+                    trail_lbl = "H1" if int(strat.get("trail_timeframe_hours", 1) or 1) == 1 else "H2"
+                    max_l_day = int(strat.get("max_losses_per_day_per_market", 1) or 0)
+                    loss_lbl = f" · Max {max_l_day} loss/gg" if max_l_day > 0 else ""
+                    st.caption(
+                        f"Regole attive: B1 {'/'.join(tf_labels)} · {cmp_lbl} · Stop {strat.get('stop_range_mult', 0.5)}x range · "
+                        f"Target {strat.get('target_r', 3.0)}R · TRAIL_0.5 ({trail_lbl}) · Rischio {cfg.get('risk_per_trade_pct', 0.80)}%{loss_lbl} · "
+                        f"Cap {cfg.get('max_positions', 5)} pos / {cfg.get('max_same_direction', 3)} dir · "
+                        f"Ultimo agg.: {upd_str}{feed_lbl}"
+                    )
 
             st.markdown("#### 📊 Sintesi strumenti LIVE")
             ranges = state.get("ranges", {}) or {}
@@ -694,6 +743,7 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                         markets_by_epic=markets_by_epic,
                         eq_live=eq_live,
                         working_orders=working_orders,
+                        strategy_mode=strategy_mode,
                     )
                 )
             else:
@@ -720,13 +770,13 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                 st.dataframe(pd.DataFrame(r_wo), width="stretch", hide_index=True)
 
         with sub_cfg:
-            st.markdown("#### ⚙️ Capitale Dedicato a OneShot")
+            st.markdown("#### ⚙️ Capitale Dedicato & Modalità Strategia OneShot")
             st.caption(
-                "Tutti gli altri parametri operativi sono fissati da codice (come KJ55/TK21 in Trend). "
-                "Inserisci solo il capitale dedicato su questo conto: rischio, tetti margine e Min Size si adattano in automatico."
+                "Tutti i parametri operativi sono fissati da codice (come KJ55/TK21 in Trend). "
+                "Imposta il capitale dedicato su questo conto e scegli la modalità H2 (Intraday) oppure Daily (D1 Zero-H1)."
             )
             with st.container(border=True):
-                c_cap, c_prev = st.columns([1.1, 1.9], vertical_alignment="center")
+                c_cap, c_mode, c_prev = st.columns([0.95, 1.05, 1.75], vertical_alignment="center")
                 with c_cap:
                     new_cap = st.number_input(
                         "Capitale OneShot (€)",
@@ -736,40 +786,60 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                         key=f"os_cap_{conto_selezionato}",
                         disabled=(not is_operativo),
                     )
+                with c_mode:
+                    sm_options = ["H2", "D1"]
+                    sm_labels = {
+                        "H2": "H2 — Intraday 2h",
+                        "D1": "Daily (D1) — Zero H1",
+                    }
+                    new_sm = st.selectbox(
+                        "Strategia / Timeframe",
+                        options=sm_options,
+                        index=sm_options.index(strategy_mode),
+                        format_func=lambda k: sm_labels[k],
+                        key=f"os_sm_{conto_selezionato}",
+                        disabled=(not is_operativo),
+                    )
                 with c_prev:
-                    risk_preview = float(new_cap) * (float(cfg.get("risk_per_trade_pct", 0.80)) / 100.0)
+                    risk_pct_prev = 1.00 if new_sm == "D1" else 0.80
+                    risk_preview = float(new_cap) * (risk_pct_prev / 100.0)
                     mpos_preview = float(new_cap) * (float(cfg.get("max_margin_per_pos_pct", 35.0)) / 100.0)
                     mtot_preview = float(new_cap) * (float(cfg.get("max_total_margin_pct", 70.0)) / 100.0)
                     min_parts = [
-                        f"{m['name']}: {compute_proportional_min_size(m, new_cap, cfg.get('size_step', 0.1)):.1f}"
+                        f"{m['name']}: {compute_proportional_min_size(m, new_cap, cfg.get('size_step', 0.1), strategy_mode=new_sm):.1f}"
                         for m in enabled_markets
                     ]
                     min_txt = " · ".join(min_parts) if min_parts else "-"
+                    min_lbl = "Min Size IG reali (D1)" if new_sm == "D1" else "Min Size automatiche (base 15k -> 4 / 4 / 0.8)"
                     st.markdown(
-                        f"**Rischio/trade (0,80%):** `{_fmt_eur(risk_preview)} €`  \n"
+                        f"**Rischio/trade ({risk_pct_prev:.2f}%):** `{_fmt_eur(risk_preview)} €`  \n"
                         f"**Margine IG max (35% / 70%):** `{_fmt_eur(mpos_preview)} €` / `{_fmt_eur(mtot_preview)} €`  \n"
-                        f"**Min Size automatiche (base 15k -> 4 / 4 / 0.8):** `{min_txt}`"
+                        f"**{min_lbl}:** `{min_txt}`"
                     )
-                st.caption(
-                    "Standard congelati da codice: No compound · Stop 0.5x range · Target 3.0R · "
-                    "TRAIL_0.5 (H1) · Max 1 loss/gg per strumento · Cap 5 pos / 3 dir · Chiusura EOD · LIVE IG · "
-                    "DAX 40 (07-19 H2) · Spot Gold (00-22 H2) · US 500 Cash (13-22 H2)."
-                )
-                if st.button("💾 Salva Capitale OneShot", key=f"os_save_cfg_{conto_selezionato}", type="primary", width="content", disabled=(not is_operativo)):
+                if new_sm == "D1":
+                    st.caption(
+                        "Standard Daily (D1) congelati da codice: No compound · Zero H1 · Skip Inside Day · "
+                        "Trigger Open +/- 0.45*W(B1) · SL 1.00*W · TP 2.00R · Rischio 1.00% · "
+                        "A EOD 22:00 Lun-Gio >= +0.50R va Overnight BE (+0.05R), < +0.50R chiude EOD · "
+                        "Chiusura totale Venerdi' 22:00 · Cap 5 pos / 3 dir · Min Size IG reali (0.5 / 0.1 / 1.0)."
+                    )
+                else:
+                    st.caption(
+                        "Standard H2 congelati da codice: No compound · Stop 0.5x range · Target 3.0R · "
+                        "TRAIL_0.5 (H1) · Max 1 loss/gg per strumento · Cap 5 pos / 3 dir · Chiusura EOD · LIVE IG · "
+                        "DAX 40 (07-19 H2) · Spot Gold (00-22 H2) · US 500 Cash (13-22 H2)."
+                    )
+                if st.button("💾 Salva Impostazioni OneShot", key=f"os_save_cfg_{conto_selezionato}", type="primary", width="content", disabled=(not is_operativo)):
                     new_cfg = get_default_oneshot_config()
                     new_cfg["enabled"] = bool(cfg.get("enabled", False))
                     new_cfg["execution_mode"] = str(cfg.get("execution_mode", "LIVE_IG") or "LIVE_IG")
                     new_cfg["capital_eur"] = float(new_cap)
-                    sync_markets_min_size_for_capital(
-                        new_cfg["markets"],
-                        float(new_cap),
-                        float(new_cfg.get("size_step", 0.1) or 0.1),
-                    )
+                    apply_strategy_mode_to_config(new_cfg, new_sm)
                     state["config"] = new_cfg
                     state["capital_eur"] = float(new_cap)
                     state["peak_equity_eur"] = round(float(new_cap) + max(0.0, pnl_real), 2)
                     salva_oneshot_state(conto_selezionato, state, bump_ui_seq=True)
-                    st.success(f"✅ Capitale OneShot aggiornato a {_fmt_eur(new_cap)} € (standard e Min Size sincronizzate).")
+                    st.success(f"✅ OneShot aggiornato: {_fmt_eur(new_cap)} € · {sm_labels[new_sm]}.")
                     st.rerun()
 
         with sub_bt:
@@ -780,6 +850,7 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
             sel_bt_names = st.multiselect("Strumenti da simulare nel Backtest", bt_options, default=default_bt[:7], key=f"os_bt_sel_{conto_selezionato}")
             if st.button("🚀 Esegui Backtest su Storico Locale", key=f"os_bt_run_{conto_selezionato}", type="primary"):
                 candles_bt = {}
+                daily_hist_bt = {}
                 info_src = []
                 bt_cfg = json.loads(json.dumps(cfg))
                 for m in bt_cfg["markets"]:
@@ -788,13 +859,23 @@ def renderizza_tab_oneshot(conto_selezionato: str, is_operativo: bool = True):
                         bars_m, src_lbl = _carica_candele_per_backtest(conto_selezionato, m)
                         if bars_m:
                             candles_bt[m["epic"]] = bars_m
+                        if strategy_mode == "D1":
+                            d_bars_m, d_src_lbl = carica_candele_daily_per_oneshot(conto_selezionato, m["name"])
+                            if d_bars_m:
+                                daily_hist_bt[m["epic"]] = d_bars_m
+                                if not bars_m:
+                                    candles_bt[m["epic"]] = d_bars_m
+                                    src_lbl = d_src_lbl
                         info_src.append(f"{m['name']}: {src_lbl}")
                     else:
                         m["enabled"] = False
                 if not candles_bt:
                     st.warning("Nessuna candela oraria locale trovata per gli strumenti selezionati (gli indici accumulano candele H1 da Lightstreamer una volta acceso il motore; i cross FX sono già pronti se presenti nella cartella conto).")
                 else:
-                    res_bt = run_backtest_oneshot(candles_bt, bt_cfg)
+                    if strategy_mode == "D1":
+                        res_bt = run_backtest_oneshot_daily(candles_bt, bt_cfg, daily_history_by_epic=daily_hist_bt)
+                    else:
+                        res_bt = run_backtest_oneshot(candles_bt, bt_cfg)
                     st.info(" · ".join(info_src))
                     b1, b2, b3, b4 = st.columns(4)
                     b1.metric("Equity Finale", f"{_fmt_eur(res_bt['equity_finale'])} €", f"{res_bt['pnl_totale_eur']:+.2f} €")

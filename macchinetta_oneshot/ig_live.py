@@ -739,6 +739,8 @@ class OneShotIgLiveBroker:
                         new_p["deal_id"] = d_id
                         new_p["ig_live"] = True
                         new_p["deal_reference"] = str(p_obj.get("dealReference") or m_ord.get("deal_reference") or "")
+                        if m_ord.get("strategy_mode"):
+                            new_p["strategy_mode"] = m_ord["strategy_mode"]
             else:
                 # Pulisci eventuali ordini pendenti scomparsi da IG senza apertura
                 for k, w in ep_wos:
@@ -833,6 +835,27 @@ class OneShotIgLiveBroker:
                 adopted_p["deal_id"] = d_id
                 adopted_p["ig_live"] = True
                 adopted_p["deal_reference"] = p_ref
+                dir_sgn_a = 1 if dir_os == "LONG" else -1
+                if dir_sgn_a * (float(stop_px) - float(entry_px)) > 0:
+                    adopted_p["overnight_be_active"] = True
+                    adopted_p["trail_active"] = True
+                created_raw = str(p_obj.get("createdDateUTC") or p_obj.get("createdDate") or "").strip()
+                if created_raw:
+                    try:
+                        import datetime as _dt
+                        from zoneinfo import ZoneInfo as _ZI
+                        _tz_r = _ZI("Europe/Rome")
+                        for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y/%m/%d %H:%M:%S", "%Y-%m-%d %H:%M:%S"):
+                            try:
+                                dt_c = _dt.datetime.strptime(created_raw[:19], fmt).replace(tzinfo=_dt.timezone.utc)
+                                ts_c = int(dt_c.timestamp() * 1000)
+                                adopted_p["entry_ts"] = ts_c
+                                adopted_p["entry_day_key"] = dt_c.astimezone(_tz_r).strftime("%Y-%m-%d")
+                                break
+                            except Exception:
+                                continue
+                    except Exception:
+                        pass
             mutated = True
 
         # 4. Cancella eventuali Working Orders IG marcati OneShot rimasti orfani se una posizione e' gia' aperta su quell'epic

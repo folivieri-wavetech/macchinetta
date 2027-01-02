@@ -25,10 +25,13 @@ from macchinetta_oneshot import (
     OneShotIgLiveBroker,
     append_oneshot_journal,
     azzera_oneshot_state,
+    carica_candele_daily_per_oneshot,
     carica_candele_oneshot,
     carica_oneshot_state,
+    get_today_open_from_hour_cache,
     market_timeframe_hours,
     merge_oneshot_config,
+    normalize_strategy_mode,
     resolve_oneshot_execution_mode,
     rome_parts,
     salva_candela_oneshot,
@@ -141,6 +144,7 @@ class OneShotRunner:
         self._latest_quotes: dict[str, dict] = {}
         self._market_status: dict[str, str] = {}
         self._live_tracker: dict[str, dict] = self._load_tracker()
+        self._d1_history_cache: dict[tuple[str, str], list[dict]] = {}
         self._tracker_dirty = False
         self._last_tracker_save_s = 0.0
 
@@ -307,22 +311,51 @@ class OneShotRunner:
         if disk_seq == self._ui_seq:
             return
         self._ui_seq = disk_seq
+        old_strat = normalize_strategy_mode((self.state.get("config") or {}).get("strategy_mode"))
+        new_cfg = merge_oneshot_config(disk.get("config"))
+        new_strat = normalize_strategy_mode(new_cfg.get("strategy_mode"))
+
+        if old_strat != new_strat:
+            # Cambio modalità (H2 <-> D1): annulla subito eventuali pendenti (anche su IG) e range residui
+            now_ms_sw = int(time.time() * 1000)
+            wo_map = self.state.get("working_orders") or {}
+            if wo_map:
+                for k_wo, wo_v in list(wo_map.items()):
+                    wo_map.pop(k_wo, None)
+                    wo_id = str((wo_v or {}).get("deal_id") or "").strip()
+                    if self.engine.is_live_ig() and self.ig_broker is not None and wo_id:
+                        self.ig_broker.cancel_working_order(wo_id, epic=(wo_v or {}).get("epic", ""), reason=f"strategy_switch_{new_strat}")
+                    append_oneshot_journal(self.conto_dir, {
+                        "kind": "order_cancelled",
+                        "ts": now_ms_sw,
+                        "epic": (wo_v or {}).get("epic", ""),
+                        "name": (wo_v or {}).get("name", ""),
+                        "direction": (wo_v or {}).get("direction", ""),
+                        "boundary": (wo_v or {}).get("boundary"),
+                        "deal_id": wo_id,
+                        "reason": f"strategy_switch_{old_strat}_to_{new_strat}",
+                    })
+            self.state["ranges"] = {}
+            self.state["daily_opens"] = {}
+            self.log(f"🔀 Cambio strategia OneShot: {old_strat} -> {new_strat} (pendenti e range azzerati, posizioni aperte preservate).")
+
         is_disk_reset = (
             not (disk.get("positions") or {})
             and not (disk.get("working_orders") or {})
             and not (disk.get("last_processed_ts") or {})
+            and int((disk.get("counters") or {}).get("cycles", 0) or 0) == 0
         )
-        if is_disk_reset:
+        if is_disk_reset and old_strat == new_strat:
             self.state = disk
             self.engine = OneShotEngine(self.state, self.state.get("config"), ig_executor=self.ig_broker)
             self.state["mode"] = self._effective_mode()
             self._live_tracker = {}
             self._h1_buckets = {}
+            self._d1_history_cache.clear()
             self._tracker_dirty = True
             self.log("🧨 Reset database/stato rilevato dalla Dashboard: stato OneShot riallineato.")
             return
 
-        new_cfg = merge_oneshot_config(disk.get("config"))
         self.state["config"] = new_cfg
         self.state["capital_eur"] = float(disk.get("capital_eur", new_cfg.get("capital_eur", 15000.0)) or 15000.0)
         self.state["peak_equity_eur"] = max(
@@ -331,9 +364,10 @@ class OneShotRunner:
         )
         self.state["ui_seq"] = disk_seq
         self._h1_buckets.clear()
+        self._d1_history_cache.clear()
         self.engine = OneShotEngine(self.state, new_cfg, ig_executor=self.ig_broker)
         self.state["mode"] = self._effective_mode(new_cfg)
-        self.log(f"🔄 Parametri / toggle OneShot ricaricati dalla Dashboard (Modo: {self.state['mode']}).")
+        self.log(f"🔄 Parametri / toggle OneShot ricaricati dalla Dashboard (Modo: {self.state['mode']} · Strategia: {new_strat}).")
 
     def _save_state_safely(self, force: bool = False) -> None:
         now_s = time.time()
@@ -562,8 +596,12 @@ class OneShotRunner:
                 msg += f" | TP {float(ev['target']):.{dec}f}"
             _invia_notifica_ntfy(topic, titolo, msg, tags="chart_with_upwards_trend", prioritario=True, prefisso_conto=conto_lbl, chiave_dedup=f"os_open_{ev.get('deal_id') or ev.get('position_id')}", cooldown_dedup_sec=30)
         elif kind == "trail_update":
-            titolo = f"🛡️ OneShot TRAIL_0.5: {nm}"
-            msg = f"SL aggiornato su IG: {float(ev.get('old_stop', 0)):.{dec}f} -> {float(ev.get('new_stop', 0)):.{dec}f}"
+            if ev.get("reason") == "d1_overnight_be":
+                titolo = f"🌙 OneShot D1 OVERNIGHT BE: {nm}"
+                msg = f"Posizione mantenuta overnight · SL a BE: {float(ev.get('old_stop', 0)):.{dec}f} -> {float(ev.get('new_stop', 0)):.{dec}f}"
+            else:
+                titolo = f"🛡️ OneShot TRAIL_0.5: {nm}"
+                msg = f"SL aggiornato su IG: {float(ev.get('old_stop', 0)):.{dec}f} -> {float(ev.get('new_stop', 0)):.{dec}f}"
             _invia_notifica_ntfy(topic, titolo, msg, tags="shield", prioritario=False, prefisso_conto=conto_lbl, chiave_dedup=f"os_tr_{ev.get('epic')}_{round(float(ev.get('new_stop', 0)), dec)}", cooldown_dedup_sec=20)
         elif kind == "close":
             pnl = float(ev.get("pnl_eur", 0.0) or 0.0)
@@ -670,6 +708,8 @@ class OneShotRunner:
             "close": float(bar["close"]),
         }
         salva_candela_oneshot(self.conto_dir, mkt["name"], bar_h1, timeframe="HOUR")
+        if self.engine.strategy_mode() == "D1":
+            return False
         q = self._latest_quotes.get(epic, {})
         mutated = False
         if epic in (self.engine.state.get("positions") or {}):
@@ -803,34 +843,201 @@ class OneShotRunner:
                 self._tracker_dirty = True
         return mutated
 
+    def _flush_daily_trackers(self, market_map: dict, current_day_key: str | None = None) -> None:
+        """Persiste su candele_oneshot_*_DAY.json eventuali barre giornaliere chiuse/rollate (zero API /prices)."""
+        d1_keys = [k for k in list(self._live_tracker.keys()) if str(k).startswith("__d1__")]
+        for tr_key in d1_keys:
+            ep = tr_key[6:]
+            tr = self._live_tracker.get(tr_key)
+            if not isinstance(tr, dict):
+                self._live_tracker.pop(tr_key, None)
+                continue
+            dk_tr = str(tr.get("day_key") or "")
+            if current_day_key is not None and dk_tr == current_day_key:
+                continue
+            self._live_tracker.pop(tr_key, None)
+            self._tracker_dirty = True
+            mkt = market_map.get(ep) or next(
+                (m for m in (self.state.get("config", {}).get("markets") or []) if m.get("epic") == ep),
+                None,
+            )
+            if not mkt or not dk_tr:
+                continue
+            try:
+                if datetime.date.fromisoformat(dk_tr).weekday() >= 5:
+                    continue
+            except Exception:
+                continue
+            if float(tr.get("high", 0.0) or 0.0) > float(tr.get("low", 0.0) or 0.0):
+                bar_d = {
+                    "ts": int(tr["ts"]),
+                    "open": float(tr["open"]),
+                    "high": float(tr["high"]),
+                    "low": float(tr["low"]),
+                    "close": float(tr["close"]),
+                    "complete": True,
+                }
+                salva_candela_oneshot(self.conto_dir, mkt["name"], bar_d, timeframe="DAY")
+                self._d1_history_cache = {k: v for k, v in self._d1_history_cache.items() if k[0] != ep}
+
+    def _update_daily_tracker_and_session(
+        self,
+        epic: str,
+        bid: float,
+        offer: float,
+        now_ms: int,
+        ext_epics: set,
+        fx_rates: dict[str, float],
+        market_map: dict,
+    ) -> bool:
+        """Traccia la candela Daily live Europe/Rome e in modalità D1 arma i trigger a inizio sessione."""
+        mkt = market_map.get(epic)
+        if not mkt:
+            return False
+        mkt_st = self._market_status.get(epic)
+        if mkt_st and mkt_st != "TRADEABLE":
+            return False
+        if is_market_paused_oneshot(now_ms):
+            return False
+
+        dt_now = _rome_dt(now_ms)
+        if dt_now.weekday() >= 5:
+            return False
+        day_key = dt_now.strftime("%Y-%m-%d")
+        hour_rome = dt_now.hour
+        dec = int(mkt.get("decimali", 2) or 2)
+        mid = round((float(bid) + float(offer)) / 2.0, dec)
+        if mid <= 0:
+            return False
+
+        tr_key = f"__d1__{epic}"
+        tr = self._live_tracker.get(tr_key)
+        if tr and str(tr.get("day_key") or "") != day_key:
+            self._flush_daily_trackers(market_map, current_day_key=day_key)
+            tr = None
+        if not tr:
+            ts_day_0 = int(datetime.datetime(dt_now.year, dt_now.month, dt_now.day, 0, 0, tzinfo=dt_now.tzinfo).timestamp() * 1000)
+            self._live_tracker[tr_key] = {
+                "day_key": day_key,
+                "ts": ts_day_0,
+                "open": mid,
+                "high": mid,
+                "low": mid,
+                "close": mid,
+            }
+            self._tracker_dirty = True
+        else:
+            tr["high"] = max(float(tr["high"]), mid)
+            tr["low"] = min(float(tr["low"]), mid)
+            tr["close"] = mid
+            self._tracker_dirty = True
+
+        if self.engine.strategy_mode() != "D1":
+            return False
+        existing_rng = (self.state.get("ranges") or {}).get(epic)
+        if existing_rng and existing_rng.get("day_key") == day_key:
+            return False
+        strat = (self.state.get("config") or {}).get("strategy") or {}
+        eod_h = int(strat.get("eod_hour_rome", mkt.get("eod_hour_rome", 22)) or 22)
+        if bool(strat.get("respect_eod", True)) and hour_rome >= eod_h:
+            return False
+
+        mutated = False
+        daily_opens = self.state.setdefault("daily_opens", {})
+        open_entry = daily_opens.get(epic)
+        if not isinstance(open_entry, dict) or open_entry.get("day_key") != day_key:
+            cached_open = get_today_open_from_hour_cache(self.conto_dir, mkt["name"], day_key) if hour_rome >= 1 else None
+            open_today = float(cached_open) if cached_open and cached_open > 0 else mid
+            daily_opens[epic] = {
+                "day_key": day_key,
+                "open": round(open_today, dec),
+                "ts": int(now_ms),
+                "source": "hour_cache_00" if (cached_open and cached_open > 0) else "live_open",
+            }
+            mutated = True
+        else:
+            open_today = float(open_entry["open"])
+
+        cache_k = (epic, day_key)
+        if cache_k not in self._d1_history_cache:
+            d_bars, _ = carica_candele_daily_per_oneshot(self.conto_dir, mkt["name"])
+            self._d1_history_cache[cache_k] = d_bars
+        daily_bars = self._d1_history_cache[cache_k]
+
+        intraday_crossed = False
+        if hour_rome >= 1 and daily_opens[epic].get("source") == "hour_cache_00":
+            completed_prev = [b for b in daily_bars if str(b.get("day_key") or "") < day_key]
+            if len(completed_prev) >= 2:
+                b1 = completed_prev[-1]
+                w_b1 = max(0.0, float(b1["high"]) - float(b1["low"]))
+                k_open = float(strat.get("k_open_mult", 0.45) or 0.45)
+                if w_b1 > 0:
+                    hi_today_h1 = [b for b in carica_candele_oneshot(self.conto_dir, mkt["name"], "HOUR") if rome_parts(b["ts"])[0] == day_key]
+                    if hi_today_h1:
+                        max_h = max(float(x["high"]) for x in hi_today_h1)
+                        min_l = min(float(x["low"]) for x in hi_today_h1)
+                        if max_h >= open_today + k_open * w_b1 or min_l <= open_today - k_open * w_b1:
+                            intraday_crossed = True
+
+        evs = self.engine.on_daily_session_ready(
+            epic=epic,
+            daily_bars=daily_bars,
+            open_today=open_today,
+            now_ts=now_ms,
+            bid_live=float(bid),
+            offer_live=float(offer),
+            fx_to_eur_override=self._fx_override_for(mkt, fx_rates),
+            external_open_epics=ext_epics,
+            intraday_crossed=intraday_crossed,
+        )
+        if self._record_journal(evs, market_map):
+            mutated = True
+        return mutated
+
     def _sweep_eod(self, now_ms: int, fx_rates: dict[str, float], market_map: dict) -> bool:
         """Assicura la chiusura EOD anche se non arrivano nuovi tick esattamente allo scoccare dell'ora EOD."""
         if not bool(self.state.get("config", {}).get("strategy", {}).get("respect_eod", True)):
             return False
         mutated = False
         day_key, hour_rome = rome_parts(now_ms)
+        wk = _rome_dt(now_ms).weekday()
+        strat = self.state.get("config", {}).get("strategy") or {}
+        close_friday = bool(strat.get("close_friday_eod", True))
 
         for ep, pos in list((self.state.get("positions") or {}).items()):
             mkt = market_map.get(ep)
             if not mkt:
                 continue
-            pos_day, _ = rome_parts(pos["entry_ts"])
-            if hour_rome >= int(mkt.get("eod_hour_rome", 17)) or pos_day != day_key:
-                q = self._latest_quotes.get(ep) or (self.state.get("quotes") or {}).get(ep) or {}
-                bid = q.get("bid") or pos["entry_fill"]
-                offer = q.get("offer") or q.get("ask") or pos["entry_fill"]
-                evs = self.engine.on_live_tick(
-                    ep, float(bid), float(offer), now_ms, fx_to_eur_override=self._fx_override_for(mkt, fx_rates)
-                )
-                if self._record_journal(evs, market_map):
-                    mutated = True
+            pos_day = pos.get("entry_day_key") or rome_parts(pos["entry_ts"])[0]
+            pos_mode = normalize_strategy_mode(pos.get("strategy_mode") or self.engine.strategy_mode())
+            eod_h_pos = int(strat.get("eod_hour_rome", 22) if pos_mode == "D1" else mkt.get("eod_hour_rome", 17))
+            if pos_mode == "D1":
+                if pos.get("overnight_be_active"):
+                    due_d1 = bool(close_friday and wk == 4 and hour_rome >= eod_h_pos)
+                else:
+                    due_d1 = bool(hour_rome >= eod_h_pos or pos_day != day_key)
+                if not due_d1:
+                    continue
+            elif not (hour_rome >= eod_h_pos or pos_day != day_key):
+                continue
+
+            q = self._latest_quotes.get(ep) or (self.state.get("quotes") or {}).get(ep) or {}
+            bid = q.get("bid") or pos["entry_fill"]
+            offer = q.get("offer") or q.get("ask") or pos["entry_fill"]
+            evs = self.engine.on_live_tick(
+                ep, float(bid), float(offer), now_ms, fx_to_eur_override=self._fx_override_for(mkt, fx_rates)
+            )
+            if self._record_journal(evs, market_map):
+                mutated = True
 
         for _, order in list((self.state.get("working_orders") or {}).items()):
             ep = order.get("epic")
             mkt = market_map.get(ep)
             if not mkt:
                 continue
-            if hour_rome >= int(mkt.get("eod_hour_rome", 17)) or order.get("day_key") != day_key:
+            ord_mode = normalize_strategy_mode(order.get("strategy_mode") or self.engine.strategy_mode())
+            eod_h_ord = int(strat.get("eod_hour_rome", 22) if ord_mode == "D1" else mkt.get("eod_hour_rome", 17))
+            if hour_rome >= eod_h_ord or order.get("day_key") != day_key:
                 q = self._latest_quotes.get(ep) or (self.state.get("quotes") or {}).get(ep) or {}
                 bid = q.get("bid") or order["boundary"]
                 offer = q.get("offer") or q.get("ask") or order["boundary"]
@@ -871,6 +1078,7 @@ class OneShotRunner:
             self._latest_quotes.clear()
             self._stream_status = pause_lbl
             if self._live_tracker:
+                self._flush_daily_trackers(market_map, current_day_key=None)
                 self._live_tracker.clear()
                 self._tracker_dirty = True
             self._save_tracker_if_due(force=True)
@@ -950,6 +1158,8 @@ class OneShotRunner:
             offer = float(q["offer"])
             q_ts = int(q.get("ts", now_ms))
             if self._update_local_h1_bar(ep, bid, offer, q_ts, now_ms, ext_epics, fx_rates, market_map):
+                mutated = True
+            if self._update_daily_tracker_and_session(ep, bid, offer, now_ms, ext_epics, fx_rates, market_map):
                 mutated = True
             evs = self.engine.on_live_tick(
                 ep, bid, offer, now_ms, fx_to_eur_override=self._fx_override_for(mkt, fx_rates)
